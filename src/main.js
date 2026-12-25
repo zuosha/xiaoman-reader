@@ -6,6 +6,8 @@ import {
   testConnection, syncNow, scheduleSync, autoSyncOnOpen, noteDeletion, setSyncCallbacks,
 } from './sync.js';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 
 const app = document.getElementById('app');
 
@@ -52,65 +54,160 @@ async function saveSettings() {
 }
 
 // ---------------- 书架 ----------------
+const COVER_COLORS = ['#33565e', '#7a3b2e', '#4a5d3a', '#5b4a7a', '#8a5a2b', '#2e4a6b', '#6b2e4a', '#3a6b5d'];
+function coverColor(title) {
+  let h = 0;
+  for (const ch of String(title || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return COVER_COLORS[h % COVER_COLORS.length];
+}
+function coverHtml(b, cls = '') {
+  if (b.cover) return `<div class="book-cover has-img ${cls}"><img src="${b.cover}" alt="" /></div>`;
+  return `<div class="book-cover generated ${cls}" style="background:${coverColor(b.title)}">
+    <span class="cover-title">${esc(b.title)}</span>
+    ${b.author ? `<span class="cover-author">${esc(b.author)}</span>` : ''}
+  </div>`;
+}
+function fmtWords(n) {
+  if (!n) return '';
+  return n >= 10000 ? `${(n / 10000).toFixed(1)}万字` : `${n}字`;
+}
+
 async function renderShelf() {
   const books = (await DB.listBooks()).sort((a, b) => (b.lastReadAt || b.createdAt) - (a.lastReadAt || a.createdAt));
-  const cont = books.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999);
+  const cont = books.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999) || books[0];
+  const [allBm, allHl] = await Promise.all([DB.listAllBookmarks(), DB.listAllHighlights()]);
+  const counts = {};
+  for (const b of books) counts[b.id] = { bm: 0, hl: 0 };
+  allBm.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].bm++; });
+  allHl.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].hl++; });
+  const contPct = cont ? ((cont.progress && cont.progress.percent) || 0) : 0;
   app.innerHTML = `
     <div class="shelf">
-      <div class="shelf-head">
-        <h1>小满阅读器</h1>
-        <span>
-          <button class="btn ghost" id="syncBtn">同步</button>
-          <button class="btn" id="importBtn">导入书籍</button>
-        </span>
+      <div class="shelf-topbar">
+        <button class="round-btn" id="syncBtn" title="WebDAV 同步" aria-label="同步">⇅</button>
+        <div class="shelf-logo" aria-hidden="true">满</div>
+        <button class="round-btn" id="shelfMenuBtn" title="更多" aria-label="更多">···</button>
       </div>
-      <div class="shelf-sub">支持 txt / epub / pdf，书籍与标记都存在本地${isConfigured() ? '，并通过 WebDAV 同步到你自己的网盘' : ''}</div>
+      <div class="shelf-head">
+        <div>
+          <h1>我的书架</h1>
+          <div class="shelf-count">共 ${books.length} 本书</div>
+        </div>
+        <button class="btn import-btn" id="importBtn">＋ 导入书籍</button>
+      </div>
       ${syncStatusHtml()}
       ${cont ? `
-        <div class="continue-card" id="continueCard">
-          <div>
-            <div class="t">继续阅读《${esc(cont.title)}》</div>
-            <div class="m">已读 ${Math.round((cont.progress.percent || 0) * 100)}%</div>
+        <div class="continue-card" id="continueCard" data-id="${cont.id}">
+          ${coverHtml(cont, 'cont-cover')}
+          <div class="cont-main">
+            <div class="cont-label">继续阅读</div>
+            <div class="cont-title">${esc(cont.title)}</div>
+            <div class="cont-meta">${esc(cont.author || '佚名')} · 读到第 ${((cont.progress && cont.progress.chapter) || 0) + 1} ${cont.format === 'pdf' ? '页' : '章'}</div>
+            <div class="cont-foot">
+              <span>已读 ${(contPct * 100).toFixed(1)}%</span>
+              <span>${cont.totalChapters || 0} ${cont.format === 'pdf' ? '页' : '章'}${cont.wordCount ? ` · ${fmtWords(cont.wordCount)}` : ''}</span>
+            </div>
+            <div class="progress-bar"><i style="width:${contPct * 100}%"></i></div>
           </div>
-          <button class="btn ghost">打开</button>
         </div>` : ''}
-      ${books.length ? `<div class="book-grid">${books.map(bookCardHtml).join('')}</div>`
+      ${books.length ? `<div class="shelf-section">全部书籍</div>
+        <div class="book-grid">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
         : `<div class="empty">书架还是空的<br/>点右上角「导入书籍」，把 txt / epub / pdf 加进来吧</div>`}
       <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
     </div>`;
   document.getElementById('importBtn').onclick = () => document.getElementById('fileInput').click();
   document.getElementById('syncBtn').onclick = openSyncPanel;
+  document.getElementById('shelfMenuBtn').onclick = openSyncPanel;
   document.getElementById('fileInput').onchange = (e) => importFiles([...e.target.files]);
-  if (cont) document.getElementById('continueCard').onclick = () => openBook(cont.id);
+  if (cont) document.getElementById('continueCard').onclick = (e) => openBookAnimated(cont.id, e.currentTarget.querySelector('.book-cover'));
   app.querySelectorAll('.book-card').forEach((card) => {
-    card.onclick = () => openBook(card.dataset.id);
-    card.querySelector('.book-del').onclick = async (e) => {
+    const book = books.find((b) => b.id === card.dataset.id);
+    card.onclick = () => openBookAnimated(book.id, card.querySelector('.book-cover'));
+    card.querySelector('.book-menu-btn').onclick = (e) => {
       e.stopPropagation();
-      const book = books.find((b) => b.id === card.dataset.id);
-      if (confirm(`删除《${book.title}》？书签和划线也会一起删除。`)) {
-        await noteDeletion('book', book.id);
-        await DB.deleteBook(book.id);
-        toast('已删除');
-        renderShelf();
-      }
+      openBookMenu(book, e.currentTarget);
     };
   });
 }
 
-function bookCardHtml(b) {
+function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
   const pct = Math.round(((b.progress && b.progress.percent) || 0) * 100);
   return `
     <div class="book-card" data-id="${b.id}">
-      <button class="book-del" title="删除">×</button>
-      ${b.cover
-        ? `<div class="book-cover has-img"><img src="${b.cover}" alt="" /></div>`
-        : `<div class="book-cover">${esc(b.title)}</div>`}
+      <div class="cover-wrap">
+        ${coverHtml(b)}
+        <button class="book-menu-btn" title="更多" aria-label="更多操作">⋮</button>
+      </div>
       <div class="book-meta">
         <div class="t">${esc(b.title)}</div>
-        <div class="m">${esc(b.author || b.format.toUpperCase())} · ${pct}%</div>
+        <div class="m">${esc(b.author || '佚名')}</div>
         <div class="progress-bar"><i style="width:${pct}%"></i></div>
+        <div class="book-tags">
+          <span class="fmt-tag">${esc((b.format || '').toUpperCase())}</span>
+          <span>${pct}%</span>
+          ${c.bm ? `<span title="书签">🔖 ${c.bm}</span>` : ''}
+          ${c.hl ? `<span title="划线">✎ ${c.hl}</span>` : ''}
+        </div>
       </div>
     </div>`;
+}
+
+// 书籍 ⋮ 菜单：改书名/作者、删除
+function openBookMenu(book, anchor) {
+  closePanels();
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim clear';
+  scrim.onclick = closePanels;
+  const menu = document.createElement('div');
+  menu.className = 'popup-menu';
+  menu.innerHTML = `
+    <button data-act="edit">编辑书名和作者</button>
+    <button data-act="del" class="danger">删除书籍</button>`;
+  document.body.append(scrim, menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 12)}px`;
+  menu.style.left = `${clamp(r.right - menu.offsetWidth, 8, window.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.querySelector('[data-act="edit"]').onclick = () => openEditBook(book);
+  menu.querySelector('[data-act="del"]').onclick = async () => {
+    closePanels();
+    if (confirm(`删除《${book.title}》？书签和划线也会一起删除。`)) {
+      await noteDeletion('book', book.id);
+      await DB.deleteBook(book.id);
+      toast('已删除');
+      renderShelf();
+    }
+  };
+}
+
+function openEditBook(book) {
+  closePanels();
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  scrim.onclick = closePanels;
+  const panel = document.createElement('div');
+  panel.className = 'settings edit-book';
+  panel.innerHTML = `
+    <div class="drawer-head" style="padding:0 0 12px;border:none"><span>编辑书籍</span><button class="icon-btn" data-close>×</button></div>
+    <div class="set-row"><label>书名</label><input class="sync-input" id="editTitle" type="text" value="${esc(book.title)}" /></div>
+    <div class="set-row"><label>作者</label><input class="sync-input" id="editAuthor" type="text" value="${esc(book.author || '')}" placeholder="佚名" /></div>
+    <div class="sync-actions">
+      <button class="btn ghost" data-close>取消</button>
+      <button class="btn" id="editSave">保存</button>
+    </div>`;
+  document.body.append(scrim, panel);
+  panel.querySelectorAll('[data-close]').forEach((b) => { b.onclick = closePanels; });
+  panel.querySelector('#editSave').onclick = async () => {
+    const title = panel.querySelector('#editTitle').value.trim();
+    if (!title) { toast('书名不能为空'); return; }
+    book.title = title;
+    book.author = panel.querySelector('#editAuthor').value.trim();
+    book.updatedAt = Date.now();
+    await DB.putBook(book);
+    scheduleSync();
+    closePanels();
+    toast('已保存');
+    renderShelf();
+  };
 }
 
 async function importFiles(files) {
@@ -136,7 +233,7 @@ async function importFiles(files) {
         const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file);
         const book = {
           id, title: parsed.title, author: parsed.author, format: parsed.format, cover: parsed.cover,
-          totalChapters: parsed.chapters.length, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
+          totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
         await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text })));
@@ -174,8 +271,27 @@ const R = {
 };
 let stageEl = null, basePageEl = null;
 
+let openingBook = false;
+async function openBookAnimated(id, coverEl) {
+  if (openingBook) return;
+  if (coverEl) {
+    const r = coverEl.getBoundingClientRect();
+    const clone = coverEl.cloneNode(true);
+    clone.className += ' open-anim-clone';
+    clone.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;`;
+    document.body.appendChild(clone);
+    requestAnimationFrame(() => clone.classList.add('expand'));
+    setTimeout(() => clone.remove(), 380);
+  }
+  await openBook(id);
+}
+
 async function openBook(id) {
-  await autoSyncOnOpen();
+  if (openingBook) return;
+  openingBook = true;
+  // 同步放后台，不阻塞打开（切后台回来网络未恢复时同步会挂起，曾导致点书没反应）
+  Promise.race([autoSyncOnOpen(), new Promise((res) => setTimeout(res, 8000))]).catch(() => {});
+  try {
   const book = await DB.getBook(id);
   if (!book) return;
   R.book = book;
@@ -200,6 +316,14 @@ async function openBook(id) {
     await loadChapter(startChapter, (book.progress && book.progress.page) || 0);
   }
   updateChrome();
+  } catch (err) {
+    console.error(err);
+    toast(`打开失败：${err.message || err}`);
+    R.book = null;
+    renderShelf();
+  } finally {
+    openingBook = false;
+  }
 }
 
 async function pdfToc(doc) {
@@ -227,26 +351,31 @@ async function pdfToc(doc) {
 
 function renderReaderShell() {
   const isPdf = R.book.format === 'pdf';
+  R.barsHidden = false;
   app.innerHTML = `
     <div class="reader" id="reader" data-theme="${settings.theme}">
       <div class="reader-bar top">
-        <button class="icon-btn" id="backBtn">‹ 书架</button>
+        <button class="icon-btn back-arrow" id="backBtn" aria-label="返回书架">‹</button>
         <div class="title">${esc(R.book.title)}</div>
-        <button class="icon-btn" id="tocBtn">目录</button>
-        <button class="icon-btn" id="marksBtn">标记</button>
-        <button class="icon-btn" id="bookmarkBtn" title="加书签">书签</button>
-        ${isPdf ? '' : '<button class="icon-btn" id="settingsBtn">设置</button>'}
+        <button class="icon-btn" id="bookmarkBtn" title="加书签" aria-label="加书签">🔖</button>
+        <button class="icon-btn" id="readerMenuBtn" title="更多" aria-label="更多">⋮</button>
       </div>
       ${isPdf
         ? '<div class="pdf-stage" id="pdfStage"><canvas id="pdfCanvas"></canvas></div>'
         : '<div class="page-stage" id="stage"></div>'}
       <div class="reader-bar bottom">
-        <div class="bottom-row">
-          <button class="icon-btn" id="prevBtn">上一页</button>
+        <div class="bottom-row chapter-row">
+          <button class="chapter-btn" id="prevChapterBtn">${isPdf ? '上一页' : '上一章'}</button>
           <input type="range" id="progressSlider" min="0" max="1000" value="0" />
-          <button class="icon-btn" id="nextBtn">下一页</button>
+          <button class="chapter-btn" id="nextChapterBtn">${isPdf ? '下一页' : '下一章'}</button>
         </div>
         <div class="page-info" id="pageInfo"></div>
+        <div class="toolbar-row">
+          <button class="tool-btn" id="tocBtn"><span class="tool-icon">☰</span>目录</button>
+          <button class="tool-btn" id="marksBtn"><span class="tool-icon">✎</span>标记</button>
+          <button class="tool-btn" id="nightBtn"><span class="tool-icon">${settings.theme === 'dark' ? '☀' : '☾'}</span>${settings.theme === 'dark' ? '日间' : '夜间'}</button>
+          ${isPdf ? '' : '<button class="tool-btn" id="settingsBtn"><span class="tool-icon">⚙</span>设置</button>'}
+        </div>
       </div>
     </div>`;
   stageEl = document.getElementById('stage');
@@ -254,13 +383,60 @@ function renderReaderShell() {
   document.getElementById('tocBtn').onclick = () => openDrawer('toc');
   document.getElementById('marksBtn').onclick = () => openDrawer('marks');
   document.getElementById('bookmarkBtn').onclick = addBookmark;
+  document.getElementById('readerMenuBtn').onclick = (e) => openReaderMenu(e.currentTarget);
+  document.getElementById('nightBtn').onclick = toggleNight;
   const setBtn = document.getElementById('settingsBtn');
   if (setBtn) setBtn.onclick = openSettings;
-  document.getElementById('prevBtn').onclick = () => turnPage(-1);
-  document.getElementById('nextBtn').onclick = () => turnPage(1);
+  document.getElementById('prevChapterBtn').onclick = () => jumpChapter(-1);
+  document.getElementById('nextChapterBtn').onclick = () => jumpChapter(1);
   const slider = document.getElementById('progressSlider');
   slider.onchange = () => jumpToPercent(Number(slider.value) / 1000);
   bindGestures(isPdf ? document.getElementById('pdfStage') : stageEl);
+}
+
+let prevTheme = 'paper';
+async function toggleNight() {
+  if (settings.theme === 'dark') settings.theme = prevTheme === 'dark' ? 'paper' : prevTheme;
+  else { prevTheme = settings.theme; settings.theme = 'dark'; }
+  await saveSettings();
+  renderReaderShell();
+  if (R.book.format === 'pdf') await renderPdfPage();
+  else renderBasePage();
+  updateChrome();
+}
+
+async function jumpChapter(dir) {
+  if (!R.book) return;
+  if (R.book.format === 'pdf') return turnPdfPage(dir);
+  const idx = R.chapterIdx + dir;
+  if (idx < 0) { toast('已经是第一章了'); return; }
+  if (idx >= R.toc.length) { toast('已经是最后一章了'); return; }
+  await loadChapter(idx, 0);
+}
+
+function openReaderMenu(anchor) {
+  closePanels();
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim clear';
+  scrim.onclick = closePanels;
+  const menu = document.createElement('div');
+  menu.className = 'popup-menu';
+  menu.innerHTML = `
+    <button data-act="bookmark">添加书签</button>
+    <button data-act="marks">书签与划线</button>
+    <button data-act="toc">目录</button>
+    ${R.book.format === 'pdf' ? '' : '<button data-act="settings">阅读设置</button>'}
+    <button data-act="shelf">返回书架</button>`;
+  document.body.append(scrim, menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.left = `${clamp(r.right - menu.offsetWidth, 8, window.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.querySelector('[data-act="bookmark"]').onclick = () => { closePanels(); addBookmark(); };
+  menu.querySelector('[data-act="marks"]').onclick = () => openDrawer('marks');
+  menu.querySelector('[data-act="toc"]').onclick = () => openDrawer('toc');
+  const setItem = menu.querySelector('[data-act="settings"]');
+  if (setItem) setItem.onclick = openSettings;
+  menu.querySelector('[data-act="shelf"]').onclick = closeReader;
 }
 
 async function closeReader() {
@@ -968,8 +1144,10 @@ async function addBookmark() {
 
 // ---------- 抽屉：目录 / 标记 ----------
 function closePanels() {
-  document.querySelectorAll('.scrim,.drawer,.settings').forEach((n) => n.remove());
+  const had = document.querySelector('.scrim,.drawer,.settings,.popup-menu') || selToolbarEl;
+  document.querySelectorAll('.scrim,.drawer,.settings,.popup-menu').forEach((n) => n.remove());
   hideSelToolbar();
+  return !!had;
 }
 
 function openDrawer(kind) {
@@ -1239,6 +1417,22 @@ function openSyncPanel() {
     }
   };
 }
+
+// ---------- 安卓返回键 / 切后台恢复 ----------
+function handleBackButton() {
+  if (closePanels()) return; // 先关弹窗/菜单/抽屉
+  if (R.book) { closeReader(); return; } // 阅读中回书架
+  if (Capacitor.isNativePlatform()) CapApp.exitApp(); // 书架再按才退出
+}
+if (Capacitor.isNativePlatform()) {
+  CapApp.addListener('backButton', handleBackButton);
+  CapApp.addListener('appStateChange', ({ isActive }) => {
+    if (isActive && !R.book) { closePanels(); renderShelf(); }
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !R.book) { closePanels(); renderShelf(); }
+});
 
 // ---------- 启动 ----------
 (async () => {

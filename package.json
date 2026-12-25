@@ -1,0 +1,53 @@
+{
+  "name": "xiaoman-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "小满阅读器：支持 txt / epub / pdf 的本地电子书阅读器",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "desktop:dev": "vite build && electron .",
+    "desktop:icon": "node scripts/make-icon.mjs",
+    "desktop:build": "vite build && node scripts/make-icon.mjs && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "sharp": "^0.35.6",
+    "vite": "^6.4.6"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.zuosha.xiaomanreader",
+    "productName": "小满阅读器",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png",
+      "artifactName": "XiaomanReader-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "小满阅读器"
+    }
+  }
+}

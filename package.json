@@ -13,17 +13,17 @@
     "desktop:build": "vite build && node scripts/make-icon.mjs && electron-builder --win nsis"
   },
   "dependencies": {
-    "@capacitor/android": "^7.6.11",
-    "@capacitor/core": "^7.6.11",
-    "jszip": "^3.10.2",
-    "pdfjs-dist": "^6.5.438"
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11",
+    "jszip": "3.10.2",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.6.11",
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0",
-    "sharp": "^0.35.6",
-    "vite": "^6.4.6"
+    "@capacitor/cli": "7.6.11",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "sharp": "0.35.6",
+    "vite": "6.4.6"
   },
   "main": "electron/main.cjs",
   "build": {

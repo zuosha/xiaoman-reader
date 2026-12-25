@@ -35,7 +35,7 @@ jobs:
         run: node scripts/make-icon.mjs
 
       - name: Build Windows NSIS installer
-        run: npx electron-builder --win nsis--publish never
+        run: npx electron-builder --win nsis --publish never
         env:
           # 未做代码签名，跳过证书自动发现
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

@@ -1,6 +1,6 @@
 {
   "name": "xiaoman-reader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "小满阅读器：支持 txt / epub / pdf 的本地电子书阅读器",
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@capacitor/android": "7.6.11",
+    "@capacitor/app": "7.1.2",
     "@capacitor/core": "7.6.11",
     "jszip": "3.10.2",
     "pdfjs-dist": "6.5.438"

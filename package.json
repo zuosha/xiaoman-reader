@@ -49,5 +49,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "小满阅读器"
     }
-  }
+  },
+  "author": "zuosha",
+  "license": "MIT"
 }

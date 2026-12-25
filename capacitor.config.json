@@ -1,0 +1,10 @@
+{
+  "appId": "com.zuosha.xiaomanreader",
+  "appName": "小满阅读器",
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

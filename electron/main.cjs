@@ -1,0 +1,142 @@
+// 小满阅读器 Windows 桌面端主进程（Electron）
+// 复用 Vite 构建出的 dist/ 前端，书籍数据仍存在渲染进程的 IndexedDB 里。
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
+const path = require('path');
+
+const isDev = !app.isPackaged && process.env.XIAOMAN_DEV === '1';
+
+// 单实例：重复启动时聚焦已有窗口
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  let mainWindow = null;
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  function buildMenu() {
+    const template = [
+      {
+        label: '文件',
+        submenu: [
+          { role: 'quit', label: '退出' },
+        ],
+      },
+      {
+        label: '编辑',
+        submenu: [
+          { role: 'copy', label: '复制' },
+          { role: 'selectAll', label: '全选' },
+        ],
+      },
+      {
+        label: '查看',
+        submenu: [
+          { role: 'reload', label: '刷新' },
+          { role: 'togglefullscreen', label: '全屏' },
+          { type: 'separator' },
+          { role: 'zoomIn', label: '放大' },
+          { role: 'zoomOut', label: '缩小' },
+          { role: 'resetZoom', label: '实际大小' },
+        ],
+      },
+      {
+        label: '帮助',
+        submenu: [
+          {
+            label: '关于小满阅读器',
+            click: () => {
+              dialog.showMessageBox(mainWindow, {
+                type: 'info',
+                title: '关于小满阅读器',
+                message: '小满阅读器',
+                detail: `版本 ${app.getVersion()}\n支持 txt / epub / pdf 的本地电子书阅读器，书籍与标记全部存本地。\n项目主页：https://github.com/zuosha/xiaoman-reader`,
+                buttons: ['确定'],
+              });
+            },
+          },
+          {
+            label: '项目主页（GitHub）',
+            click: () => shell.openExternal('https://github.com/zuosha/xiaoman-reader'),
+          },
+        ],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  }
+
+  function createWindow() {
+    mainWindow = new BrowserWindow({
+      width: 1100,
+      height: 800,
+      minWidth: 800,
+      minHeight: 600,
+      title: '小满阅读器',
+      autoHideMenuBar: false,
+      backgroundColor: '#f5efe0',
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        preload: path.join(__dirname, 'preload.cjs'),
+      },
+    });
+
+    mainWindow.once('ready-to-show', () => mainWindow.show());
+    mainWindow.on('closed', () => { mainWindow = null; });
+
+    // 外部链接一律用系统浏览器打开，不在应用内导航
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+      const isAppPage = url.startsWith('file://') || (isDev && url.startsWith('http://localhost'));
+      if (!isAppPage) {
+        event.preventDefault();
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      }
+    });
+
+    if (isDev) {
+      mainWindow.loadURL('http://localhost:5173');
+    } else {
+      mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    }
+  }
+
+  // WebDAV 请求代理：渲染进程受 CORS 限制，改由主进程发请求。
+  // 只允许 WebDAV 相关方法与 http/https 地址，请求体为文本（索引 JSON / 章节 JSON / PDF base64）。
+  ipcMain.handle('webdav:request', async (_event, { method, url, headers, body }) => {
+    const allowed = ['PROPFIND', 'GET', 'PUT', 'MKCOL', 'DELETE', 'HEAD'];
+    if (!allowed.includes(method)) throw new Error(`不允许的方法：${method}`);
+    const u = new URL(url);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('只允许 http/https 地址');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(url, { method, headers, body, signal: controller.signal });
+      return { status: res.status, bodyText: await res.text() };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.whenReady().then(() => {
+    buildMenu();
+    createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

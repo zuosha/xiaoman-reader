@@ -41,7 +41,7 @@
     "win": {
       "target": "nsis",
       "icon": "build/icon.png",
-      "artifactName": "XiaomanReader-Setup-${version}.exe"
+      "artifactName": "XiaomanReader-Setup-0.1.0.exe"
     },
     "nsis": {
       "oneClick": false,

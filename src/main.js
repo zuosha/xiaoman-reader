@@ -22,11 +22,32 @@ const COLORS = {
 const HL_STYLES = { highlight: '荧光', underline: '下划线', wavy: '波浪线' };
 const FLIP_MODES = { scroll: '上下滚动', smooth: '平滑翻页', simulation: '仿真翻页', cover: '覆盖翻页' };
 const THEMES = { paper: '#f5efe0', white: '#ffffff', sepia: '#e9d8b8', dark: '#1a1c1e' };
+// 系统字体栈：优先各平台自带字体。安卓 WebView 通常只有思源黑体/宋体，
+ // 楷体/仿宋/圆体多半缺失，会自动落到宋体/黑体兜底；想要真楷体可导入字体文件。
 const FONTS = {
-  serif: { name: '宋体', css: '"Songti SC","SimSun","Noto Serif SC",serif' },
-  sans: { name: '黑体', css: '"PingFang SC","Microsoft YaHei",sans-serif' },
-  kaiti: { name: '楷体', css: '"Kaiti SC","KaiTi","STKaiti",serif' },
+  default: { name: '默认', css: '-apple-system,"PingFang SC","HarmonyOS Sans SC","MiSans","Noto Sans CJK SC","Microsoft YaHei",sans-serif' },
+  serif: { name: '宋体', css: '"Noto Serif CJK SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif' },
+  sans: { name: '黑体', css: '"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif' },
+  kaiti: { name: '楷体', css: '"KaiTi","STKaiti","Kaiti SC","DFKai-SB","Noto Serif CJK SC",serif' },
+  fangsong: { name: '仿宋', css: '"FangSong","STFangsong","FangSong_GB2312","Noto Serif CJK SC",serif' },
+  yuanti: { name: '圆体', css: '"YouYuan","Yuanti SC","STYuanti","Noto Sans CJK SC",sans-serif' },
 };
+let customFontName = ''; // 已导入的自定义字体名（存 IndexedDB，不随 WebDAV 同步）
+function fontCss() {
+  if (settings.font === 'custom' && customFontName) return `"XiaomanCustomFont",${FONTS.serif.css}`;
+  return (FONTS[settings.font] || FONTS.serif).css;
+}
+async function loadCustomFont() {
+  try {
+    const row = await DB.getKV('customFont');
+    if (!row || !row.data) return false;
+    const face = new FontFace('XiaomanCustomFont', row.data);
+    await face.load();
+    document.fonts.add(face);
+    customFontName = row.name || '自定义字体';
+    return true;
+  } catch { return false; }
+}
 
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'serif', theme: 'paper',
@@ -84,7 +105,7 @@ async function renderShelf() {
   app.innerHTML = `
     <div class="shelf">
       <div class="shelf-topbar">
-        <button class="round-btn" id="syncBtn" title="WebDAV 同步" aria-label="同步">⇅</button>
+        <button class="sync-pill" id="syncBtn" title="WebDAV 同步">⇅ 同步</button>
         <div class="shelf-logo" aria-hidden="true">满</div>
         <button class="round-btn" id="shelfMenuBtn" title="更多" aria-label="更多">···</button>
       </div>
@@ -116,7 +137,7 @@ async function renderShelf() {
       <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
     </div>`;
   document.getElementById('importBtn').onclick = () => document.getElementById('fileInput').click();
-  document.getElementById('syncBtn').onclick = openSyncPanel;
+  document.getElementById('syncBtn').onclick = (e) => handleSyncButton(e.currentTarget);
   document.getElementById('shelfMenuBtn').onclick = openSyncPanel;
   document.getElementById('fileInput').onchange = (e) => importFiles([...e.target.files]);
   if (cont) document.getElementById('continueCard').onclick = (e) => openBookAnimated(cont.id, e.currentTarget.querySelector('.book-cover'));
@@ -426,6 +447,7 @@ function openReaderMenu(anchor) {
     <button data-act="marks">书签与划线</button>
     <button data-act="toc">目录</button>
     ${R.book.format === 'pdf' ? '' : '<button data-act="settings">阅读设置</button>'}
+    <button data-act="sync">${isConfigured() ? '立即同步' : '同步设置'}</button>
     <button data-act="shelf">返回书架</button>`;
   document.body.append(scrim, menu);
   const r = anchor.getBoundingClientRect();
@@ -436,6 +458,7 @@ function openReaderMenu(anchor) {
   menu.querySelector('[data-act="toc"]').onclick = () => openDrawer('toc');
   const setItem = menu.querySelector('[data-act="settings"]');
   if (setItem) setItem.onclick = openSettings;
+  menu.querySelector('[data-act="sync"]').onclick = () => { closePanels(); handleSyncButton(null); };
   menu.querySelector('[data-act="shelf"]').onclick = closeReader;
 }
 
@@ -518,7 +541,7 @@ function chapterSegments(title, text) {
 function applyTextStyle(el) {
   el.style.fontSize = `${settings.fontSize}px`;
   el.style.lineHeight = String(settings.lineHeight);
-  el.style.fontFamily = FONTS[settings.font].css;
+  el.style.fontFamily = fontCss();
 }
 
 function segmentHtml(seg) {
@@ -608,7 +631,7 @@ async function loadChapter(idx, page = 0, scrollToEnd = false) {
 
 function renderBasePage() {
   if (!stageEl) return;
-  stageEl.querySelectorAll('.flip-layer').forEach((n) => n.remove());
+  stageEl.querySelectorAll('.flip-layer, .page:not(.base)').forEach((n) => n.remove());
   let page = stageEl.querySelector('.page.base');
   if (!page) {
     page = document.createElement('div');
@@ -866,11 +889,11 @@ async function jumpTo(chapterIdx, pageIdx = 0, highlightStart = null) {
 function bindGestures(el) {
   if (!el) return;
   el.style.touchAction = 'pan-y';
-  let startX = 0, startY = 0, dragging = false, dragDir = 0, dragPos = null, dragFlip = null, moved = false, preparing = false;
+  let startX = 0, startY = 0, startT = 0, dragging = false, dragDir = 0, dragPos = null, dragFlip = null, moved = false, preparing = false;
 
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    startX = e.clientX; startY = e.clientY;
+    startX = e.clientX; startY = e.clientY; startT = performance.now();
     dragging = false; moved = false; dragDir = 0; dragPos = null; dragFlip = null;
   });
 
@@ -881,7 +904,7 @@ function bindGestures(el) {
     if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
     if (R.book.format === 'pdf' || settings.flipMode === 'scroll') return;
     if (!dragging) {
-      if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+      if (Math.abs(dx) < 16 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
       if (window.getSelection && !window.getSelection().isCollapsed) return;
       preparing = true;
       dragDir = dx < 0 ? 1 : -1;
@@ -901,7 +924,10 @@ function bindGestures(el) {
   const endPointer = (e) => {
     if (!R.book) return;
     if (dragging && dragFlip) {
-      const commit = (dragFlip.progress || 0) > 0.28;
+      // 单手友好：滑约 50px 即翻页；快速轻扫（位移≥24px 且速度够快）也翻
+      const dx = Math.abs(e.clientX - startX);
+      const velocity = dx / Math.max(1, performance.now() - startT);
+      const commit = dx >= 50 || (dx >= 24 && velocity > 0.35);
       const flip = dragFlip;
       const pos = dragPos;
       dragging = false; dragFlip = null; dragPos = null;
@@ -1268,22 +1294,36 @@ function openSettings() {
       <input type="range" id="lineHeight" min="1.4" max="2.4" step="0.1" value="${settings.lineHeight}" />
       <span class="set-val" id="lineHeightVal">${settings.lineHeight.toFixed(1)}</span></div>
     <div class="set-row"><label>字体</label><div class="seg" id="fontSeg">
-      ${Object.entries(FONTS).map(([k, f]) => `<button data-v="${k}" class="${settings.font === k ? 'sel' : ''}">${f.name}</button>`).join('')}
+      ${Object.entries(FONTS).map(([k, f]) => `<button data-v="${k}" class="${settings.font === k ? 'sel' : ''}" style="font-family:${esc(f.css)}">${f.name}</button>`).join('')}
+      ${customFontName ? `<button data-v="custom" class="${settings.font === 'custom' ? 'sel' : ''}" style="font-family:'XiaomanCustomFont',serif">${esc(customFontName)}</button>` : ''}
+    </div></div>
+    <div class="set-row"><label></label><div class="font-import">
+      <button class="btn ghost font-import-btn" id="importFontBtn">导入字体文件（ttf / otf）</button>
+      <input type="file" id="fontFileInput" accept=".ttf,.otf,.woff,.woff2" hidden />
+      <div class="font-tip">安卓系统通常不自带楷体/仿宋/圆体，缺失时自动用宋体/黑体替代；导入字体文件即可用上真楷体（只存本机，不同步）。</div>
     </div></div>
     <div class="set-row"><label>背景</label><div class="seg" id="themeSeg">
       ${Object.entries(THEMES).map(([k, color]) => `<button class="theme-dot ${settings.theme === k ? 'sel' : ''}" data-v="${k}" style="background:${color}" title="${k}"></button>`).join('')}
     </div></div>`;
   document.body.append(scrim, panel);
 
+  // 同步重排：不 await 读章/存设置，避免与翻页竞态导致字体延迟/错乱
   const repaginate = async () => {
-    await saveSettings();
-    const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
-    await loadChapter(R.chapterIdx, 0);
-    if (settings.flipMode !== 'scroll' && R.pages.length) {
-      R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
+    if (R.book && R.book.format !== 'pdf' && R.segments) {
+      const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
+      R.flipping = false;
+      previewBackup = null;
+      if (settings.flipMode === 'scroll') {
+        R.pages = [R.segments];
+        R.pageIdx = 0;
+      } else {
+        R.pages = paginate(R.segments);
+        R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
+      }
       renderBasePage();
       updateChrome();
     }
+    await saveSettings();
   };
   const segBind = (id, key, after) => {
     panel.querySelectorAll(`#${id} button`).forEach((btn) => {
@@ -1297,6 +1337,25 @@ function openSettings() {
   };
   segBind('flipSeg', 'flipMode', repaginate);
   segBind('fontSeg', 'font', repaginate);
+  const fontInput = panel.querySelector('#fontFileInput');
+  panel.querySelector('#importFontBtn').onclick = () => fontInput.click();
+  fontInput.onchange = async () => {
+    const file = fontInput.files[0];
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) { toast('字体文件太大了（上限 30MB）'); return; }
+    try {
+      const data = await file.arrayBuffer();
+      const name = file.name.replace(/\.[^.]+$/, '').slice(0, 12) || '自定义字体';
+      await DB.putKV('customFont', { name, data });
+      if (!(await loadCustomFont())) throw new Error('字体加载失败');
+      settings.font = 'custom';
+      await repaginate();
+      toast(`已导入字体「${name}」`);
+      openSettings();
+    } catch (e) {
+      toast(`导入字体失败：${e.message || e}`);
+    }
+  };
   segBind('themeSeg', 'theme', async () => {
     await saveSettings();
     document.getElementById('reader')?.setAttribute('data-theme', settings.theme);
@@ -1351,12 +1410,24 @@ window.addEventListener('resize', () => {
 // ---------- 启动 ----------
 // ---------- WebDAV 同步面板 ----------
 function syncStatusHtml() {
-  if (!isConfigured()) return '';
+  if (!isConfigured()) return '<div class="shelf-sub sync-status">未配置同步 · 点左上角「⇅ 同步」设置 WebDAV，多端共用书架</div>';
   const st = getSyncState();
   const when = st.lastSyncAt ? new Date(st.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : '尚未同步';
   return `<div class="shelf-sub sync-status">${st.lastError
     ? `上次同步失败：${esc(st.lastError)}`
     : `WebDAV 已配置 · 上次同步：${when}`}</div>`;
+}
+
+async function handleSyncButton(btn) {
+  if (!isConfigured()) { openSyncPanel(); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '⇅ 同步中…'; }
+  try {
+    const r = await syncNow();
+    toast(`同步完成，书架共 ${r.books} 本书`);
+  } catch (e) {
+    toast(`同步失败：${e.message || e}`);
+  }
+  if (!R.book) renderShelf();
 }
 
 function openSyncPanel() {
@@ -1438,6 +1509,8 @@ document.addEventListener('visibilitychange', () => {
 (async () => {
   const saved = await DB.getSettings();
   if (saved) settings = { ...settings, ...saved };
+  await loadCustomFont();
+  if (settings.font === 'custom' && !customFontName) settings.font = 'serif';
   await loadSyncConfig();
   setSyncCallbacks({
     settings: (value) => { settings = { ...settings, ...value }; },

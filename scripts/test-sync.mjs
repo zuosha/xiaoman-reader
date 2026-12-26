@@ -49,6 +49,13 @@ const hlDel = { ...emptyLibrary(), books: [{ id: 'b1', updatedAt: 1 }], tombston
 const hlAlive = { ...emptyLibrary(), books: [{ id: 'b1', updatedAt: 1 }], highlights: [{ id: 'h1', bookId: 'b1', createdAt: now - 2000 }] };
 assert.equal(mergeLibraries(hlDel, hlAlive, now).highlights.length, 0);
 
+// uncloud 墓碑：从云端移除后索引里不再有这本书；重新上传（updatedAt 更新）则恢复
+const unclouded = { ...emptyLibrary(), tombstones: addTombstone([], 'uncloud', 'b1', now - 1000) };
+const cloudBook = { ...emptyLibrary(), books: [{ id: 'b1', updatedAt: now - 2000 }] };
+assert.equal(mergeLibraries(unclouded, cloudBook, now).books.length, 0);
+const reuploaded = { ...emptyLibrary(), books: [{ id: 'b1', updatedAt: now - 500 }] };
+assert.equal(mergeLibraries(unclouded, reuploaded, now).books.length, 1);
+
 // 设置合并取新
 const s1 = { ...emptyLibrary(), settings: { value: { fontSize: 20 }, updatedAt: 10 } };
 const s2 = { ...emptyLibrary(), settings: { value: { fontSize: 16 }, updatedAt: 20 } };

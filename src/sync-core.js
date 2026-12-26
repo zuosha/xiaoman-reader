@@ -78,7 +78,8 @@ export function mergeLibraries(local, remote, now = Date.now()) {
       return deletedAt === undefined || deletedAt < stampOf(rec);
     });
 
-  const books = applyTombstones('book', mergeRecords(local.books, remote.books));
+  // 'book' 墓碑=彻底删除；'uncloud' 墓碑=从云端移除（各端保留本地副本，只是不再同步）
+  const books = applyTombstones('uncloud', applyTombstones('book', mergeRecords(local.books, remote.books)));
   const aliveBookIds = new Set(books.map((b) => b.id));
   // 已删书籍的书签/划线一并清掉，避免孤儿记录
   const bookmarks = applyTombstones('bookmark', mergeRecords(local.bookmarks, remote.bookmarks))

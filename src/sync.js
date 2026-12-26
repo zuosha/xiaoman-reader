@@ -15,7 +15,7 @@ import {
 export const DEFAULT_WEBDAV_URL = 'https://dav.jianguoyun.com/dav/';
 
 let config = null; // { url, username, password, autoSync }
-let state = { lastSyncAt: 0, lastError: '', tombstones: [] };
+let state = { lastSyncAt: 0, lastError: '', tombstones: [], cloudCatalog: [] };
 let syncing = null;
 let debounceTimer = null;
 let onRemoteSettings = null; // 回调：远程阅读设置更新时通知界面
@@ -104,15 +104,20 @@ export async function testConnection() {
 }
 
 // ---------- 本地快照 ----------
+// 只有标记 cloud 的书才参与同步；本地书（cloud=false）不上传，
+// 云端有但本地没下载的书只出现在云端目录里，不自动进书架。
 async function localSnapshot() {
-  const [books, bookmarks, highlights, readerSettings] = await Promise.all([
+  const [allBooks, allBookmarks, allHighlights, readerSettings] = await Promise.all([
     DB.listBooks(), DB.listAllBookmarks(), DB.listAllHighlights(), DB.getSettings(),
   ]);
+  const books = allBooks.filter((b) => b.cloud);
+  const cloudIds = new Set(books.map((b) => b.id));
   return {
     ...emptyLibrary(),
+    allBooks,
     books,
-    bookmarks,
-    highlights,
+    bookmarks: allBookmarks.filter((x) => cloudIds.has(x.bookId)),
+    highlights: allHighlights.filter((x) => cloudIds.has(x.bookId)),
     settings: readerSettings
       ? { value: readerSettings, updatedAt: readerSettings.updatedAt || 0 }
       : null,
@@ -179,18 +184,35 @@ async function downloadMissingContent(book) {
 
 async function applyMerged(merged, local) {
   const mergedBookIds = new Set(merged.books.map((b) => b.id));
-  for (const book of local.books) {
-    if (!mergedBookIds.has(book.id)) await DB.deleteBook(book.id);
+  const localIds = new Set(local.allBooks.map((b) => b.id));
+  const uncloudIds = new Set(
+    merged.tombstones.filter((t) => t.type === 'uncloud').map((t) => t.id),
+  );
+  const shelfIds = new Set(localIds);
+  for (const book of local.allBooks) {
+    if (!book.cloud || mergedBookIds.has(book.id)) continue;
+    if (uncloudIds.has(book.id)) {
+      // 从云端移除了：保留本地副本，改为本地书
+      await DB.putBook({ ...book, cloud: false });
+    } else {
+      // 在其他设备被彻底删除
+      await DB.deleteBook(book.id);
+      shelfIds.delete(book.id);
+    }
   }
-  for (const book of merged.books) await DB.putBook(book);
+  // 云端有但本地没下载的书不进书架，只进云端目录
+  for (const book of merged.books) {
+    if (localIds.has(book.id)) await DB.putBook({ ...book, cloud: true });
+  }
+  state.cloudCatalog = merged.books;
 
   const mergedBm = new Set(merged.bookmarks.map((b) => b.id));
   for (const b of local.bookmarks) if (!mergedBm.has(b.id)) await DB.deleteBookmark(b.id);
-  for (const b of merged.bookmarks) await DB.putBookmark(b);
+  for (const b of merged.bookmarks) if (shelfIds.has(b.bookId)) await DB.putBookmark(b);
 
   const mergedHl = new Set(merged.highlights.map((h) => h.id));
   for (const h of local.highlights) if (!mergedHl.has(h.id)) await DB.deleteHighlight(h.id);
-  for (const h of merged.highlights) await DB.putHighlight(h);
+  for (const h of merged.highlights) if (shelfIds.has(h.bookId)) await DB.putHighlight(h);
 
   if (merged.settings && merged.settings.value) {
     const localStamp = local.settings ? local.settings.updatedAt || 0 : 0;
@@ -217,7 +239,9 @@ export function syncNow() {
 
       const merged = mergeLibraries(local, remote);
       await applyMerged(merged, local);
+      const localIds = new Set(local.allBooks.map((b) => b.id));
       for (const book of merged.books) {
+        if (!localIds.has(book.id)) continue; // 仅云端的书内容已在云端
         await uploadBookContent(book, remote.books);
         await downloadMissingContent(book);
       }
@@ -227,7 +251,7 @@ export function syncNow() {
       state.lastSyncAt = Date.now();
       state.lastError = '';
       await saveState();
-      return { books: merged.books.length };
+      return { books: local.allBooks.length, cloudBooks: merged.books.length };
     } catch (e) {
       state.lastError = e.message || String(e);
       await saveState();
@@ -244,6 +268,59 @@ export function scheduleSync() {
   if (!isConfigured() || !config.autoSync) return;
   clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => { syncNow().catch(() => {}); }, 5000);
+}
+
+// ---------- 云端书库操作 ----------
+// 拉取云端目录（不下载书籍内容）
+export async function fetchCloudCatalog() {
+  if (!isConfigured()) throw new Error('尚未配置 WebDAV');
+  await ensureRemoteDirs();
+  const res = await dav('GET', 'library.json');
+  let remote = emptyLibrary();
+  if (res.status === 200 && res.bodyText) remote = parseLibrary(res.bodyText);
+  else if (res.status !== 404) throw new Error(`读取云端目录失败（${res.status}）`);
+  state.cloudCatalog = remote.books;
+  await saveState();
+  return remote.books;
+}
+
+// 把本地书上传到云端（标记后同步，内容随同步上传）
+export async function uploadBooksToCloud(ids) {
+  const books = await DB.listBooks();
+  for (const book of books) {
+    if (ids.includes(book.id) && !book.cloud) {
+      await DB.putBook({ ...book, cloud: true, updatedAt: Date.now() });
+    }
+  }
+  return syncNow();
+}
+
+// 从云端移除（保留本地副本）：记 uncloud 墓碑、删云端内容文件、同步索引
+export async function removeBooksFromCloud(books) {
+  for (const book of books) {
+    const local = (await DB.listBooks()).find((b) => b.id === book.id);
+    if (local && local.cloud) await DB.putBook({ ...local, cloud: false });
+    state.tombstones = addTombstone(state.tombstones, 'uncloud', book.id);
+    try { await dav('DELETE', bookContentPath(book)); } catch { /* 内容文件删不掉不阻塞 */ }
+  }
+  await saveState();
+  return syncNow();
+}
+
+// 把云端书下载到本地书架（内容+书签划线）
+export async function downloadCloudBooks(metas) {
+  const localIds = new Set((await DB.listBooks()).map((b) => b.id));
+  for (const meta of metas) {
+    if (!localIds.has(meta.id)) await DB.putBook({ ...meta, cloud: true });
+    await downloadMissingContent(meta);
+  }
+  return syncNow();
+}
+
+// 彻底删除时顺手删云端内容文件（索引靠墓碑同步清理）
+export async function deleteCloudContent(book) {
+  if (!isConfigured()) return;
+  try { await dav('DELETE', bookContentPath(book)); } catch { /* 忽略 */ }
 }
 
 // 打开应用/打开书时自动拉取（合并双向），30 秒内不重复

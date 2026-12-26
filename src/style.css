@@ -155,7 +155,23 @@ mark.hl[data-style="wavy"] { background: transparent; text-decoration: underline
 .cont-foot { display: flex; justify-content: space-between; color: #8a7f6d; font-size: 14px; margin-bottom: 6px; }
 .continue-card .progress-bar { height: 5px; margin-top: 0; }
 .continue-card .progress-bar i { background: #a63d2a; }
-.shelf-section { font-size: 18px; font-weight: 700; color: #6d6152; margin-bottom: 14px; }
+.shelf-section { font-size: 18px; font-weight: 700; color: #6d6152; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; }
+.batch-toggle { font-size: 14px; font-weight: 600; color: #a63d2a; background: #fdfbf5; border-radius: 999px; padding: 6px 16px; box-shadow: 0 2px 8px rgba(90,70,40,.10); }
+.cloud-tag { color: #3a6b5d; font-weight: 600; }
+.local-tag { color: #a89a83; }
+.book-card.batch-sel .book-cover { outline: 3px solid #a63d2a; outline-offset: 2px; }
+.batch-check { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; background: rgba(253,251,245,.92); color: #a63d2a; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.batch-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 130; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; width: max-content; max-width: 96vw; background: #2e2a24; color: #f5efe0; border-radius: 16px; padding: 10px 14px; box-shadow: 0 10px 32px rgba(0,0,0,.35); font-size: 14px; }
+.batch-bar button { padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.12); color: #f5efe0; font-size: 14px; }
+.batch-bar button.danger { background: rgba(200,70,50,.35); }
+.cloud-panel { max-height: 86vh; display: flex; flex-direction: column; }
+.cloud-list { overflow-y: auto; margin-bottom: 14px; }
+.cloud-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid rgba(120,100,70,.14); cursor: pointer; }
+.cloud-row input { width: 20px; height: 20px; accent-color: #a63d2a; flex: none; }
+.cloud-cover { width: 42px; height: 58px; flex: none; border-radius: 5px; font-size: 10px; }
+.cloud-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cloud-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cloud-meta { font-size: 13px; color: #8a7f6d; }
 .book-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 18px; }
 .book-card { background: transparent; border: none; border-radius: 0; overflow: visible; }
 .cover-wrap { position: relative; }

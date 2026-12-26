@@ -5,6 +5,7 @@ import { synthesizeEdge } from './edge-tts.js';
 import {
   loadSyncConfig, getSyncConfig, getSyncState, isConfigured, saveSyncConfig,
   testConnection, syncNow, scheduleSync, autoSyncOnOpen, noteDeletion, setSyncCallbacks,
+  fetchCloudCatalog, uploadBooksToCloud, removeBooksFromCloud, downloadCloudBooks, deleteCloudContent,
 } from './sync.js';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -136,6 +137,8 @@ function fmtWords(n) {
   return n >= 10000 ? `${(n / 10000).toFixed(1)}万字` : `${n}字`;
 }
 
+const shelfBatch = { on: false, selected: new Set() };
+
 async function renderShelf() {
   const books = (await DB.listBooks()).sort((a, b) => (b.lastReadAt || b.createdAt) - (a.lastReadAt || a.createdAt));
   const cont = books.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999) || books[0];
@@ -149,6 +152,7 @@ async function renderShelf() {
     <div class="shelf">
       <div class="shelf-topbar">
         <button class="sync-pill" id="syncBtn" title="WebDAV 同步">⇅ 同步</button>
+        <button class="sync-pill" id="cloudBtn" title="查看云端书籍">☁ 云端书库</button>
         <div class="shelf-logo" aria-hidden="true">满</div>
         <button class="round-btn" id="shelfMenuBtn" title="更多" aria-label="更多">···</button>
       </div>
@@ -174,33 +178,111 @@ async function renderShelf() {
             <div class="progress-bar"><i style="width:${contPct * 100}%"></i></div>
           </div>
         </div>` : ''}
-      ${books.length ? `<div class="shelf-section">全部书籍</div>
+      ${books.length ? `<div class="shelf-section"><span>全部书籍</span>
+          <button class="batch-toggle" id="batchToggle">${shelfBatch.on ? '完成' : '批量管理'}</button></div>
         <div class="book-grid">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
         : `<div class="empty">书架还是空的<br/>点右上角「导入书籍」，把 txt / epub / pdf 加进来吧</div>`}
       <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
+      ${shelfBatch.on ? `<div class="batch-bar">
+        <span id="batchCount">已选 ${shelfBatch.selected.size} 本</span>
+        <button data-batch="all">全选</button>
+        <button data-batch="upload">上传云端</button>
+        <button data-batch="uncloud">从云端移除</button>
+        <button data-batch="dellocal">删除本地</button>
+        <button data-batch="delall" class="danger">彻底删除</button>
+      </div>` : ''}
     </div>`;
   document.getElementById('importBtn').onclick = () => document.getElementById('fileInput').click();
   document.getElementById('syncBtn').onclick = (e) => handleSyncButton(e.currentTarget);
+  document.getElementById('cloudBtn').onclick = openCloudPanel;
   document.getElementById('shelfMenuBtn').onclick = openSyncPanel;
   document.getElementById('fileInput').onchange = (e) => importFiles([...e.target.files]);
-  if (cont) document.getElementById('continueCard').onclick = (e) => openBookAnimated(cont.id, e.currentTarget.querySelector('.book-cover'));
+  const batchToggle = document.getElementById('batchToggle');
+  if (batchToggle) batchToggle.onclick = () => {
+    shelfBatch.on = !shelfBatch.on;
+    shelfBatch.selected.clear();
+    renderShelf();
+  };
+  app.querySelectorAll('[data-batch]').forEach((btn) => {
+    btn.onclick = () => handleBatchAction(btn.dataset.batch, books);
+  });
+  if (cont && !shelfBatch.on) document.getElementById('continueCard').onclick = (e) => openBookAnimated(cont.id, e.currentTarget.querySelector('.book-cover'));
   app.querySelectorAll('.book-card').forEach((card) => {
     const book = books.find((b) => b.id === card.dataset.id);
-    card.onclick = () => openBookAnimated(book.id, card.querySelector('.book-cover'));
-    card.querySelector('.book-menu-btn').onclick = (e) => {
+    card.onclick = () => {
+      if (shelfBatch.on) {
+        if (shelfBatch.selected.has(book.id)) shelfBatch.selected.delete(book.id);
+        else shelfBatch.selected.add(book.id);
+        renderShelf();
+      } else {
+        openBookAnimated(book.id, card.querySelector('.book-cover'));
+      }
+    };
+    const menuBtn = card.querySelector('.book-menu-btn');
+    if (menuBtn) menuBtn.onclick = (e) => {
       e.stopPropagation();
       openBookMenu(book, e.currentTarget);
     };
   });
 }
 
+function requireSync() {
+  if (isConfigured()) return true;
+  toast('请先配置 WebDAV 同步');
+  openSyncPanel();
+  return false;
+}
+
+async function handleBatchAction(action, books) {
+  if (action === 'all') {
+    books.forEach((b) => shelfBatch.selected.add(b.id));
+    renderShelf();
+    return;
+  }
+  const selected = books.filter((b) => shelfBatch.selected.has(b.id));
+  if (!selected.length) { toast('先选几本书'); return; }
+  try {
+    if (action === 'upload') {
+      if (!requireSync()) return;
+      toast(`正在上传 ${selected.length} 本到云端…`);
+      await uploadBooksToCloud(selected.map((b) => b.id));
+      toast('已上传到云端');
+    } else if (action === 'uncloud') {
+      if (!requireSync()) return;
+      if (!confirm(`把选中的 ${selected.length} 本从云端移除？本地副本保留，其他设备上的副本会变为本地书。`)) return;
+      toast('正在从云端移除…');
+      await removeBooksFromCloud(selected);
+      toast('已从云端移除');
+    } else if (action === 'dellocal') {
+      if (!confirm(`删除选中的 ${selected.length} 本的本地副本？已上传云端的书之后还能从云端书库下载回来。`)) return;
+      for (const b of selected) await DB.deleteBook(b.id);
+      toast('本地副本已删除');
+    } else if (action === 'delall') {
+      if (!confirm(`彻底删除选中的 ${selected.length} 本？本地和云端都会删，书签划线一起没了。`)) return;
+      for (const b of selected) {
+        await noteDeletion('book', b.id);
+        await DB.deleteBook(b.id);
+        await deleteCloudContent(b);
+      }
+      if (isConfigured()) await syncNow().catch(() => {});
+      toast('已彻底删除');
+    }
+  } catch (err) {
+    toast(`操作失败：${err.message || err}`);
+  }
+  shelfBatch.selected.clear();
+  renderShelf();
+}
+
 function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
   const pct = Math.round(((b.progress && b.progress.percent) || 0) * 100);
   return `
-    <div class="book-card" data-id="${b.id}">
+    <div class="book-card ${shelfBatch.on && shelfBatch.selected.has(b.id) ? 'batch-sel' : ''}" data-id="${b.id}">
       <div class="cover-wrap">
         ${coverHtml(b)}
-        <button class="book-menu-btn" title="更多" aria-label="更多操作">⋮</button>
+        ${shelfBatch.on
+          ? `<span class="batch-check">${shelfBatch.selected.has(b.id) ? '✓' : ''}</span>`
+          : '<button class="book-menu-btn" title="更多" aria-label="更多操作">⋮</button>'}
       </div>
       <div class="book-meta">
         <div class="t">${esc(b.title)}</div>
@@ -208,6 +290,7 @@ function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
         <div class="progress-bar"><i style="width:${pct}%"></i></div>
         <div class="book-tags">
           <span class="fmt-tag">${esc((b.format || '').toUpperCase())}</span>
+          <span class="${b.cloud ? 'cloud-tag' : 'local-tag'}">${b.cloud ? '☁ 已同步' : '本地'}</span>
           <span>${pct}%</span>
           ${c.bm ? `<span title="书签">🔖 ${c.bm}</span>` : ''}
           ${c.hl ? `<span title="划线">✎ ${c.hl}</span>` : ''}
@@ -226,18 +309,54 @@ function openBookMenu(book, anchor) {
   menu.className = 'popup-menu';
   menu.innerHTML = `
     <button data-act="edit">编辑书名和作者</button>
-    <button data-act="del" class="danger">删除书籍</button>`;
+    ${book.cloud
+      ? '<button data-act="uncloud">从云端移除（保留本地）</button>'
+      : '<button data-act="upload">上传到云端</button>'}
+    <button data-act="dellocal">删除本地副本${book.cloud ? '（云端保留）' : ''}</button>
+    <button data-act="del" class="danger">彻底删除（本地+云端）</button>`;
   document.body.append(scrim, menu);
   const r = anchor.getBoundingClientRect();
   menu.style.top = `${Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 12)}px`;
   menu.style.left = `${clamp(r.right - menu.offsetWidth, 8, window.innerWidth - menu.offsetWidth - 8)}px`;
   menu.querySelector('[data-act="edit"]').onclick = () => openEditBook(book);
+  const uploadBtn = menu.querySelector('[data-act="upload"]');
+  if (uploadBtn) uploadBtn.onclick = async () => {
+    closePanels();
+    if (!requireSync()) return;
+    try {
+      toast(`正在上传《${book.title}》到云端…`);
+      await uploadBooksToCloud([book.id]);
+      toast('已上传到云端');
+    } catch (err) { toast(`上传失败：${err.message || err}`); }
+    renderShelf();
+  };
+  const uncloudBtn = menu.querySelector('[data-act="uncloud"]');
+  if (uncloudBtn) uncloudBtn.onclick = async () => {
+    closePanels();
+    if (!requireSync()) return;
+    if (!confirm(`把《${book.title}》从云端移除？本地副本保留。`)) return;
+    try {
+      await removeBooksFromCloud([book]);
+      toast('已从云端移除');
+    } catch (err) { toast(`操作失败：${err.message || err}`); }
+    renderShelf();
+  };
+  menu.querySelector('[data-act="dellocal"]').onclick = async () => {
+    closePanels();
+    if (confirm(`删除《${book.title}》的本地副本？${book.cloud ? '云端还留着，之后可从云端书库下载回来。' : '这本书没上传云端，删了就没了。'}`)) {
+      await DB.deleteBook(book.id);
+      toast('本地副本已删除');
+      renderShelf();
+    }
+  };
   menu.querySelector('[data-act="del"]').onclick = async () => {
     closePanels();
-    if (confirm(`删除《${book.title}》？书签和划线也会一起删除。`)) {
+    if (confirm(`彻底删除《${book.title}》？本地和云端都会删，书签和划线也会一起删除。`)) {
       await noteDeletion('book', book.id);
       await DB.deleteBook(book.id);
-      toast('已删除');
+      await deleteCloudContent(book);
+      if (isConfigured()) await syncNow().catch(() => {});
+      toast('已彻底删除');
       renderShelf();
     }
   };
@@ -287,7 +406,7 @@ async function importFiles(files) {
         const doc = await pdfjs.getDocument({ data: buffer.slice(0) }).promise;
         const book = {
           id, title: file.name.replace(/\.pdf$/i, ''), author: '', format: 'pdf', cover: null,
-          totalChapters: doc.numPages, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
+          totalChapters: doc.numPages, cloud: false, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
         await DB.putFile(id, buffer);
@@ -297,7 +416,7 @@ async function importFiles(files) {
         const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file);
         const book = {
           id, title: parsed.title, author: parsed.author, format: parsed.format, cover: parsed.cover,
-          totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
+          totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), cloud: false, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
         await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })));
@@ -1893,6 +2012,79 @@ window.addEventListener('resize', () => {
 });
 
 // ---------- 启动 ----------
+// ---------- 云端书库 ----------
+async function openCloudPanel() {
+  if (!requireSync()) return;
+  closePanels();
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  scrim.onclick = closePanels;
+  const panel = document.createElement('div');
+  panel.className = 'settings cloud-panel';
+  panel.innerHTML = `
+    <div class="drawer-head" style="padding:0 0 12px;border:none"><span>☁ 云端书库</span><button class="icon-btn" data-close>×</button></div>
+    <div class="cloud-list" id="cloudList"><div class="empty">正在读取云端目录…</div></div>
+    <div class="sync-actions">
+      <button class="btn ghost" id="cloudRemove">删除云端副本</button>
+      <button class="btn" id="cloudDownload">下载选中到本地</button>
+    </div>`;
+  document.body.append(scrim, panel);
+  panel.querySelector('[data-close]').onclick = closePanels;
+  const listEl = panel.querySelector('#cloudList');
+  let catalog = [];
+  let localIds = new Set();
+  const renderList = () => {
+    if (!catalog.length) {
+      listEl.innerHTML = '<div class="empty">云端还没有书<br/>在书架上选书「上传到云端」后会出现在这里</div>';
+      return;
+    }
+    listEl.innerHTML = catalog.map((b) => `
+      <label class="cloud-row">
+        <input type="checkbox" data-cloud-id="${b.id}" ${localIds.has(b.id) ? 'disabled' : ''} />
+        ${coverHtml(b, 'cloud-cover')}
+        <span class="cloud-main">
+          <span class="cloud-title">${esc(b.title)}</span>
+          <span class="cloud-meta">${esc(b.author || '佚名')} · ${esc((b.format || '').toUpperCase())} · ${b.totalChapters || 0} ${b.format === 'pdf' ? '页' : '章'}</span>
+        </span>
+        <span class="${localIds.has(b.id) ? 'cloud-tag' : 'local-tag'}">${localIds.has(b.id) ? '已下载' : '仅云端'}</span>
+      </label>`).join('');
+  };
+  const refresh = async () => {
+    try {
+      catalog = await fetchCloudCatalog();
+      localIds = new Set((await DB.listBooks()).map((b) => b.id));
+      renderList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty">读取云端目录失败：${esc(err.message || String(err))}</div>`;
+    }
+  };
+  const selectedMetas = () => [...panel.querySelectorAll('[data-cloud-id]:checked')]
+    .map((el) => catalog.find((b) => b.id === el.dataset.cloudId)).filter(Boolean);
+  panel.querySelector('#cloudDownload').onclick = async () => {
+    const metas = selectedMetas();
+    if (!metas.length) { toast('先勾选要下载的书'); return; }
+    try {
+      toast(`正在下载 ${metas.length} 本到本地…`);
+      await downloadCloudBooks(metas);
+      toast('下载完成，已加入书架');
+      closePanels();
+      renderShelf();
+    } catch (err) { toast(`下载失败：${err.message || err}`); }
+  };
+  panel.querySelector('#cloudRemove').onclick = async () => {
+    const metas = selectedMetas();
+    if (!metas.length) { toast('先勾选要删除的云端副本'); return; }
+    if (!confirm(`删除选中的 ${metas.length} 本的云端副本？本地已下载的副本保留，变为本地书。`)) return;
+    try {
+      await removeBooksFromCloud(metas);
+      toast('云端副本已删除');
+      await refresh();
+      renderShelf();
+    } catch (err) { toast(`操作失败：${err.message || err}`); }
+  };
+  refresh();
+}
+
 // ---------- WebDAV 同步面板 ----------
 function syncStatusHtml() {
   if (!isConfigured()) return '<div class="shelf-sub sync-status">未配置同步 · 点左上角「⇅ 同步」设置 WebDAV，多端共用书架</div>';
@@ -2006,6 +2198,15 @@ document.addEventListener('visibilitychange', () => {
   if (settings.font === 'custom' && !customFontName) settings.font = 'serif';
   ensureWebFont(settings.font).catch(() => {});
   await loadSyncConfig();
+  // 云端标记迁移：旧版所有书都自动同步过，已配置且同步过的书标记为云端书；
+  // 之后新导入的书默认只存本地，由用户选择上传
+  if (!(await DB.getKV('cloudMigrated'))) {
+    const wasSynced = isConfigured() && (getSyncState().lastSyncAt || 0) > 0;
+    for (const book of await DB.listBooks()) {
+      if (book.cloud === undefined) await DB.putBook({ ...book, cloud: wasSynced });
+    }
+    await DB.putKV('cloudMigrated', true);
+  }
   setSyncCallbacks({
     settings: (value) => { settings = { ...settings, ...value }; },
   });

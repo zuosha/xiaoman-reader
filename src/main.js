@@ -2506,6 +2506,17 @@ window.addEventListener('resize', () => {
 
 // ---------- 启动 ----------
 // ---------- 云端书库 ----------
+function syncStatusHtml() {
+  if (!isConfigured()) return '';
+  const st = getSyncState();
+  const text = st.lastError
+    ? `同步失败：${st.lastError}`
+    : st.lastSyncAt
+      ? `上次同步：${new Date(st.lastSyncAt).toLocaleString('zh-CN', { hour12: false })}`
+      : '尚未同步';
+  return `<div class="sync-status${st.lastError ? ' error' : ''}">${esc(text)}</div>`;
+}
+
 function bottomTabBarHtml(active) {
   return `
     <nav class="bottom-tabs">

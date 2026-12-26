@@ -58,6 +58,7 @@ input, select { font: inherit; }
 .chapter-title { font-size: 1.35em; font-weight: 700; margin-bottom: 1em; line-height: 1.4; }
 .page p { text-indent: 2em; margin-bottom: .7em; text-align: justify; word-break: break-word; }
 .page p.no-indent { text-indent: 0; }
+.page p.cont { margin-bottom: 0; }
 .flip-layer { position: absolute; inset: 0; z-index: 10; will-change: transform; }
 .flip-layer .page { position: absolute; inset: 0; }
 .flip-layer.simulation { transform-origin: left center; transform-style: preserve-3d; }

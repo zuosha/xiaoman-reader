@@ -512,17 +512,17 @@ function chapterSegments(title, text) {
   let offset = title.length + 1;
   for (const para of text.split('\n')) {
     if (para.length <= 140) {
-      segments.push({ text: para, start: offset, kind: 'para', first: true });
+      segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
     } else {
-      // 长段落按句切分，保留偏移
+      // 长段落按句切分，保留偏移；只有最后一块是段落结尾，
+      // 中间的续块不加段后距，避免段内看起来像分了段
       const parts = para.match(/[^。！？；…]+[。！？；…]?/g) || [para];
+      const chunks = [];
       let buf = '';
       let bufStart = offset;
       let pos = 0;
-      let first = true;
       const flush = () => {
-        if (buf) segments.push({ text: buf, start: bufStart, kind: 'para', first });
-        first = false;
+        if (buf) chunks.push({ text: buf, start: bufStart });
         buf = '';
       };
       for (const part of parts) {
@@ -532,6 +532,14 @@ function chapterSegments(title, text) {
         pos += part.length;
       }
       flush();
+      chunks.forEach((chunk, i) => {
+        segments.push({
+          ...chunk,
+          kind: 'para',
+          first: i === 0,
+          end: i === chunks.length - 1,
+        });
+      });
     }
     offset += para.length + 1;
   }
@@ -561,7 +569,8 @@ function segmentHtml(seg) {
   }
   html += esc(seg.text.slice(pos));
   if (seg.kind === 'title') return `<div class="chapter-title" data-start="${seg.start}">${html}</div>`;
-  return `<p class="${seg.first ? '' : 'no-indent'}" data-start="${seg.start}">${html}</p>`;
+  const cls = [seg.first ? '' : 'no-indent', seg.end === false ? 'cont' : ''].filter(Boolean).join(' ');
+  return `<p class="${cls}" data-start="${seg.start}">${html}</p>`;
 }
 
 function pageHtml(segments) {
@@ -583,21 +592,44 @@ function paginate(segments) {
     measure.innerHTML = segs.map(segmentHtml).join('');
     return measure.scrollHeight <= height + 2;
   };
-  for (const seg of segments) {
-    if (current.length && !fits([...current, seg])) {
-      pages.push(current);
-      current = [seg];
-      // 单段仍超高时硬切（极小屏幕兜底）
-      while (!fits(current) && current[0].text.length > 40) {
-        const s = current[0];
-        const half = Math.floor(s.text.length / 2);
-        const a = { ...s, text: s.text.slice(0, half) };
-        const b = { ...s, text: s.text.slice(half), start: s.start + half, first: false };
-        pages.push([a]);
-        current = [b];
-      }
-    } else {
+  // 段落塞不进本页剩余空间时，拆出能填满本页的前半截，
+  // 避免整段挪到下一页、在页底留一大块空白
+  const splitToFit = (base, seg) => {
+    if (seg.kind !== 'para' || seg.text.length < 16) return null;
+    let lo = 0;
+    let hi = seg.text.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const head = { ...seg, text: seg.text.slice(0, mid), end: false };
+      if (fits([...base, head])) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo < 8) return null;
+    return [
+      { ...seg, text: seg.text.slice(0, lo), end: false },
+      { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: false },
+    ];
+  };
+  const queue = [...segments];
+  while (queue.length) {
+    const seg = queue.shift();
+    if (fits([...current, seg])) {
       current.push(seg);
+    } else if (current.length) {
+      const split = splitToFit(current, seg);
+      if (split) current.push(split[0]);
+      pages.push(current);
+      current = [];
+      queue.unshift(split ? split[1] : seg);
+    } else {
+      // 单段比整页还高（极小屏幕/超大字号兜底）：拆出填满一页的部分
+      const split = splitToFit([], seg);
+      if (split) {
+        pages.push([split[0]]);
+        queue.unshift(split[1]);
+      } else {
+        current.push(seg);
+      }
     }
   }
   if (current.length) pages.push(current);

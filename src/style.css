@@ -65,15 +65,31 @@ a.fn-link { color: #a63d2a; text-decoration: underline dotted; text-underline-of
 mark.tts-cur { background: rgba(166,61,42,.20); color: inherit; border-radius: 3px; }
 .book-img-wrap { text-align: center; margin: .6em 0; }
 .book-img { max-width: 100%; max-height: 62vh; border-radius: 6px; }
-.tts-panel { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 80; background: rgba(46,42,36,.96); color: #f5efe0; border-radius: 18px; padding: 14px 16px; box-shadow: 0 10px 34px rgba(0,0,0,.35); }
-.tts-info { font-size: 13px; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; min-height: 18px; }
-.tts-controls { display: flex; align-items: center; justify-content: center; gap: 26px; margin-bottom: 10px; }
-.tts-controls button { font-size: 24px; color: #f5efe0; padding: 6px 10px; }
-.tts-controls .tts-play { font-size: 34px; }
-.tts-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.tts-row label { font-size: 13px; opacity: .75; width: 36px; flex-shrink: 0; }
-.tts-row .seg button { background: rgba(245,239,224,.14); color: #f5efe0; padding: 6px 12px; font-size: 13px; }
-.tts-row .seg button.sel { background: #a63d2a; }
+/* 听书浮窗 */
+.tts-float { position: fixed; left: 14px; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 90; display: flex; align-items: center; gap: 10px; background: rgba(74,90,74,.95); color: #fff; border-radius: 999px; padding: 6px 14px 6px 6px; box-shadow: 0 8px 26px rgba(0,0,0,.32); cursor: pointer; }
+.tts-float-cover { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #fff; }
+.tts-float button { color: #fff; font-size: 20px; padding: 4px 6px; }
+/* 听书播放页 */
+.tts-player { position: fixed; inset: 0; z-index: 140; background: linear-gradient(180deg, #8a5a3b, #6e452c); color: #fdf6ec; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+.tts-player-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 8px; }
+.tts-player-top button { color: #fdf6ec; font-size: 26px; width: 40px; }
+#ttsPlayerTitle { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tts-player-text { flex: 1; overflow-y: auto; padding: 18px 26px; font-size: 21px; line-height: 1.9; color: rgba(253,246,236,.55); }
+.tts-sent { cursor: pointer; }
+.tts-sent.cur { color: #fff; font-weight: 600; }
+.tts-player-controls { padding: 10px 20px calc(18px + env(safe-area-inset-bottom)); }
+.tts-progress-row { display: flex; align-items: center; gap: 12px; }
+.tts-progress-row button { color: rgba(253,246,236,.8); font-size: 13px; }
+.tts-progress-row input { flex: 1; accent-color: #fdf6ec; }
+.tts-progress-label { text-align: center; font-size: 13px; opacity: .8; margin-top: 2px; }
+.tts-main-controls { display: flex; align-items: center; justify-content: center; gap: 44px; margin: 8px 0 6px; }
+.tts-main-controls button { color: #fdf6ec; font-size: 30px; }
+.tts-main-controls .tts-play { font-size: 46px; }
+.tts-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.tts-row label { font-size: 13px; opacity: .8; width: 36px; flex-shrink: 0; }
+.tts-row .seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.tts-row .seg button { background: rgba(253,246,236,.16); color: #fdf6ec; padding: 6px 12px; border-radius: 999px; font-size: 13px; }
+.tts-row .seg button.sel { background: #fdf6ec; color: #6e452c; font-weight: 600; }
 .flip-layer { position: absolute; inset: 0; z-index: 10; will-change: transform; }
 .flip-layer .page { position: absolute; inset: 0; }
 .flip-layer.simulation { transform-origin: left center; transform-style: preserve-3d; }

@@ -1087,6 +1087,7 @@ async function ttsNextChapter() {
   TTS.chapterIdx = R.chapterIdx;
   TTS.sentences = splitSentences(TTS.chapterIdx);
   TTS.idx = 0;
+  renderTtsPlayer();
   if (TTS.playing) ttsPlayCurrent();
 }
 
@@ -1116,23 +1117,235 @@ function stopTts() {
   if (TTS.audio) { TTS.audio.pause(); TTS.audio.removeAttribute('src'); }
   ttsStopSystem();
   if (TTS.sleepTimer) { clearTimeout(TTS.sleepTimer); TTS.sleepTimer = null; }
-  document.getElementById('ttsPanel')?.remove();
+  if (TTS.progressTimer) { clearInterval(TTS.progressTimer); TTS.progressTimer = null; }
+  document.getElementById('ttsFloat')?.remove();
+  document.getElementById('ttsPlayer')?.remove();
   if (R.book && R.book.format !== 'pdf' && basePageEl) renderBasePage();
 }
 
-function updateTtsPanel() {
-  const btn = document.getElementById('ttsPlayBtn');
-  if (btn) btn.textContent = TTS.playing ? '⏸' : '▶';
-  const info = document.getElementById('ttsInfo');
-  if (info) {
-    const sentence = TTS.sentences[TTS.idx];
-    info.textContent = sentence ? sentence.text.slice(0, 42) : '';
+const TTS_RATES = [[-20, '0.8x'], [0, '1.0x'], [25, '1.25x'], [50, '1.5x'], [100, '2.0x']];
+
+function ttsChapterChars() {
+  return TTS.sentences.reduce((n, s) => n + s.text.length, 0);
+}
+function ttsElapsedChars() {
+  let n = 0;
+  for (let i = 0; i < TTS.idx && i < TTS.sentences.length; i++) n += TTS.sentences[i].text.length;
+  const cur = TTS.sentences[TTS.idx];
+  if (cur && TTS.audio && TTS.audio.duration > 0) {
+    n += cur.text.length * Math.min(1, TTS.audio.currentTime / TTS.audio.duration);
   }
+  return n;
+}
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function updateTtsPanel() {
+  const playBtn = document.getElementById('ttsFloatPlay');
+  if (playBtn) playBtn.textContent = TTS.playing ? '⏸' : '▶';
+  const playerBtn = document.getElementById('ttsPlayerPlay');
+  if (playerBtn) playerBtn.textContent = TTS.playing ? '⏸' : '▶';
+  // 播放页文本高亮跟随
+  const textEl = document.getElementById('ttsPlayerText');
+  if (textEl) {
+    textEl.querySelectorAll('.tts-sent').forEach((el, i) => {
+      el.classList.toggle('cur', i === TTS.idx);
+    });
+    const cur = textEl.querySelector('.tts-sent.cur');
+    if (cur) cur.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  updateTtsProgress();
+}
+
+function updateTtsProgress() {
+  const bar = document.getElementById('ttsProgress');
+  if (!bar) return;
+  const total = ttsChapterChars() || 1;
+  const elapsed = ttsElapsedChars();
+  const charsPerSec = 4.2 * (1 + settings.ttsRate / 100);
+  bar.value = String(Math.round((elapsed / total) * 1000));
+  const label = document.getElementById('ttsProgressLabel');
+  if (label) label.textContent = `${fmtClock(elapsed / charsPerSec)} / ${fmtClock(total / charsPerSec)}`;
+}
+
+function toggleTtsPlay() {
+  TTS.playing = !TTS.playing;
+  if (TTS.playing) {
+    if (TTS.useSystem && !Capacitor.isNativePlatform() && speechSynthesis.paused) speechSynthesis.resume();
+    else if (!TTS.useSystem && TTS.audio && TTS.audio.src && TTS.audio.paused && TTS.audio.currentTime > 0) TTS.audio.play();
+    else ttsPlayCurrent();
+  } else {
+    if (TTS.audio) TTS.audio.pause();
+    // 原生系统 TTS 没有暂停，停掉当前句，恢复时重读本句
+    if (TTS.useSystem) ttsStopSystem();
+  }
+  updateTtsPanel();
+}
+
+function ttsJumpTo(idx) {
+  TTS.generation++;
+  if (TTS.audio) TTS.audio.pause();
+  if (TTS.useSystem) ttsStopSystem();
+  TTS.idx = clamp(idx, 0, Math.max(0, TTS.sentences.length - 1));
+  if (TTS.playing) ttsPlayCurrent();
+  else { ttsShowSentence(); updateTtsPanel(); }
+}
+
+async function ttsJumpChapter(dir) {
+  const target = TTS.chapterIdx + dir;
+  if (target < 0) { toast('已经是第一章了'); return; }
+  if (target >= R.toc.length) { toast('已经是最后一章了'); return; }
+  TTS.generation++;
+  if (TTS.audio) TTS.audio.pause();
+  if (TTS.useSystem) ttsStopSystem();
+  await loadChapter(target, 0);
+  TTS.chapterIdx = R.chapterIdx;
+  TTS.sentences = splitSentences(TTS.chapterIdx);
+  TTS.idx = 0;
+  renderTtsPlayer();
+  if (TTS.playing) ttsPlayCurrent();
+  else updateTtsPanel();
+}
+
+function showTtsFloat() {
+  document.getElementById('ttsFloat')?.remove();
+  const el = document.createElement('div');
+  el.className = 'tts-float';
+  el.id = 'ttsFloat';
+  el.innerHTML = `
+    ${R.book.cover
+      ? `<img class="tts-float-cover" src="${R.book.cover}" alt="" />`
+      : `<span class="tts-float-cover generated" style="background:${coverColor(R.book.title)}">${esc(R.book.title.slice(0, 1))}</span>`}
+    <button id="ttsFloatPlay" title="播放/暂停">▶</button>
+    <button id="ttsFloatClose" title="关闭听书">✕</button>`;
+  document.body.appendChild(el);
+  el.onclick = (e) => {
+    if (e.target.closest('button')) return;
+    openTtsPlayer();
+  };
+  el.querySelector('#ttsFloatPlay').onclick = toggleTtsPlay;
+  el.querySelector('#ttsFloatClose').onclick = stopTts;
+  updateTtsPanel();
+}
+
+function renderTtsPlayer() {
+  const player = document.getElementById('ttsPlayer');
+  if (!player) return;
+  const chapter = R.toc[TTS.chapterIdx];
+  player.querySelector('#ttsPlayerTitle').textContent = chapter ? chapter.title : R.book.title;
+  player.querySelector('#ttsPlayerText').innerHTML =
+    TTS.sentences.map((s, i) => `<span class="tts-sent${i === TTS.idx ? ' cur' : ''}" data-i="${i}">${esc(s.text)}</span>`).join('');
+  player.querySelectorAll('.tts-sent').forEach((el) => {
+    el.onclick = () => ttsJumpTo(Number(el.dataset.i));
+  });
+  updateTtsPanel();
+}
+
+function openTtsPlayer() {
+  document.getElementById('ttsPlayer')?.remove();
+  const player = document.createElement('div');
+  player.className = 'tts-player';
+  player.id = 'ttsPlayer';
+  player.innerHTML = `
+    <div class="tts-player-top">
+      <button id="ttsCollapse" title="收起">⌄</button>
+      <div id="ttsPlayerTitle"></div>
+      <span style="width:40px"></span>
+    </div>
+    <div class="tts-player-text" id="ttsPlayerText"></div>
+    <div class="tts-player-controls">
+      <div class="tts-progress-row">
+        <button id="ttsBack15">-15s</button>
+        <input type="range" id="ttsProgress" min="0" max="1000" value="0" />
+        <button id="ttsFwd15">+15s</button>
+      </div>
+      <div class="tts-progress-label" id="ttsProgressLabel">00:00 / 00:00</div>
+      <div class="tts-main-controls">
+        <button id="ttsPrevChapter" title="上一章">⏮</button>
+        <button id="ttsPlayerPlay" class="tts-play" title="播放/暂停">▶</button>
+        <button id="ttsNextChapter" title="下一章">⏭</button>
+      </div>
+      <div class="tts-row"><label>音色</label><div class="seg" id="ttsVoiceSeg">
+        ${Object.entries(TTS_VOICES).map(([v, n]) => `<button data-v="${v}" class="${settings.ttsVoice === v ? 'sel' : ''}">${n}</button>`).join('')}
+      </div></div>
+      <div class="tts-row"><label>语速</label><div class="seg" id="ttsRateSeg">
+        ${TTS_RATES.map(([r, label]) => `<button data-v="${r}" class="${settings.ttsRate === r ? 'sel' : ''}">${label}</button>`).join('')}
+      </div></div>
+      <div class="tts-row"><label>定时</label><div class="seg" id="ttsSleepSeg">
+        ${[0, 15, 30, 60].map((m) => `<button data-v="${m}" class="${TTS.sleepMinutes === m ? 'sel' : ''}">${m === 0 ? '关' : `${m}分钟`}</button>`).join('')}
+      </div></div>
+    </div>`;
+  document.body.appendChild(player);
+  player.querySelector('#ttsCollapse').onclick = () => {
+    player.remove();
+    if (TTS.progressTimer) { clearInterval(TTS.progressTimer); TTS.progressTimer = null; }
+  };
+  player.querySelector('#ttsPlayerPlay').onclick = toggleTtsPlay;
+  player.querySelector('#ttsPrevChapter').onclick = () => ttsJumpChapter(-1);
+  player.querySelector('#ttsNextChapter').onclick = () => ttsJumpChapter(1);
+  const skip = (sec) => {
+    const chars = sec * 4.2 * (1 + settings.ttsRate / 100);
+    let target = ttsElapsedChars() + chars;
+    let acc = 0;
+    for (let i = 0; i < TTS.sentences.length; i++) {
+      acc += TTS.sentences[i].text.length;
+      if (acc >= target) { ttsJumpTo(i); return; }
+    }
+    ttsJumpTo(TTS.sentences.length - 1);
+  };
+  player.querySelector('#ttsBack15').onclick = () => skip(-15);
+  player.querySelector('#ttsFwd15').onclick = () => skip(15);
+  player.querySelector('#ttsProgress').onchange = (e) => {
+    const ratio = Number(e.target.value) / 1000;
+    const target = ttsChapterChars() * ratio;
+    let acc = 0;
+    for (let i = 0; i < TTS.sentences.length; i++) {
+      acc += TTS.sentences[i].text.length;
+      if (acc >= target) { ttsJumpTo(i); return; }
+    }
+  };
+  player.querySelectorAll('#ttsVoiceSeg button').forEach((btn) => {
+    btn.onclick = async () => {
+      settings.ttsVoice = btn.dataset.v;
+      player.querySelectorAll('#ttsVoiceSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
+      TTS.cache.clear();
+      TTS.useSystem = false;
+      await saveSettings();
+      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); ttsPlayCurrent(); }
+    };
+  });
+  player.querySelectorAll('#ttsRateSeg button').forEach((btn) => {
+    btn.onclick = async () => {
+      settings.ttsRate = Number(btn.dataset.v);
+      player.querySelectorAll('#ttsRateSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
+      TTS.cache.clear();
+      await saveSettings();
+      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); if (TTS.useSystem) ttsStopSystem(); ttsPlayCurrent(); }
+    };
+  });
+  player.querySelectorAll('#ttsSleepSeg button').forEach((btn) => {
+    btn.onclick = () => {
+      TTS.sleepMinutes = Number(btn.dataset.v);
+      player.querySelectorAll('#ttsSleepSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
+      if (TTS.sleepTimer) clearTimeout(TTS.sleepTimer);
+      if (TTS.sleepMinutes > 0) {
+        TTS.sleepTimer = setTimeout(() => { stopTts(); toast('定时关闭：听书已停止'); }, TTS.sleepMinutes * 60000);
+        toast(`将在 ${TTS.sleepMinutes} 分钟后停止听书`);
+      }
+    };
+  });
+  renderTtsPlayer();
+  if (TTS.progressTimer) clearInterval(TTS.progressTimer);
+  TTS.progressTimer = setInterval(updateTtsProgress, 500);
 }
 
 function openTtsPanel() {
   if (!R.book || R.book.format === 'pdf') { toast('PDF 暂不支持听书'); return; }
-  document.getElementById('ttsPanel')?.remove();
+  // 旧语速档位迁移到新档位
+  if (settings.ttsRate === 20) settings.ttsRate = 25;
+  if (settings.ttsRate === 40) settings.ttsRate = 50;
   if (!TTS.active || TTS.chapterIdx !== R.chapterIdx) {
     TTS.chapterIdx = R.chapterIdx;
     TTS.sentences = splitSentences(TTS.chapterIdx);
@@ -1151,85 +1364,19 @@ function openTtsPanel() {
     NativeBridge.addListener('ttsDone', onDone);
     NativeBridge.addListener('ttsError', onDone);
   }
-  const panel = document.createElement('div');
-  panel.className = 'tts-panel';
-  panel.id = 'ttsPanel';
-  panel.innerHTML = `
-    <div class="tts-info" id="ttsInfo"></div>
-    <div class="tts-controls">
-      <button id="ttsPrevBtn" title="上一句">⏮</button>
-      <button id="ttsPlayBtn" class="tts-play" title="播放/暂停">▶</button>
-      <button id="ttsNextBtn" title="下一句">⏭</button>
-      <button id="ttsCloseBtn" title="关闭听书">✕</button>
-    </div>
-    <div class="tts-row"><label>音色</label><div class="seg" id="ttsVoiceSeg">
-      ${Object.entries(TTS_VOICES).map(([v, n]) => `<button data-v="${v}" class="${settings.ttsVoice === v ? 'sel' : ''}">${n}</button>`).join('')}
-    </div></div>
-    <div class="tts-row"><label>语速</label><div class="seg" id="ttsRateSeg">
-      ${[-20, 0, 20, 40].map((r) => `<button data-v="${r}" class="${settings.ttsRate === r ? 'sel' : ''}">${r === 0 ? '正常' : `${r > 0 ? '+' : ''}${r}%`}</button>`).join('')}
-    </div></div>
-    <div class="tts-row"><label>定时</label><div class="seg" id="ttsSleepSeg">
-      ${[0, 15, 30, 60].map((m) => `<button data-v="${m}" class="${TTS.sleepMinutes === m ? 'sel' : ''}">${m === 0 ? '关' : `${m}分钟`}</button>`).join('')}
-    </div></div>`;
-  document.body.appendChild(panel);
-  panel.querySelector('#ttsPlayBtn').onclick = () => {
-    TTS.playing = !TTS.playing;
-    if (TTS.playing) {
-      if (TTS.useSystem && !Capacitor.isNativePlatform() && speechSynthesis.paused) speechSynthesis.resume();
-      else if (!TTS.useSystem && TTS.audio && TTS.audio.src && TTS.audio.paused && TTS.audio.currentTime > 0) TTS.audio.play();
-      else ttsPlayCurrent();
-    } else {
-      if (TTS.audio) TTS.audio.pause();
-      // 原生系统 TTS 没有暂停，停掉当前句，恢复时重读本句
-      if (TTS.useSystem) ttsStopSystem();
-    }
-    updateTtsPanel();
-  };
-  panel.querySelector('#ttsPrevBtn').onclick = () => ttsAdvance(-1);
-  panel.querySelector('#ttsNextBtn').onclick = () => ttsAdvance(1);
-  panel.querySelector('#ttsCloseBtn').onclick = stopTts;
-  panel.querySelectorAll('#ttsVoiceSeg button').forEach((btn) => {
-    btn.onclick = async () => {
-      settings.ttsVoice = btn.dataset.v;
-      panel.querySelectorAll('#ttsVoiceSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
-      TTS.cache.clear();
-      TTS.useSystem = false;
-      await saveSettings();
-      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); ttsPlayCurrent(); }
-    };
-  });
-  panel.querySelectorAll('#ttsRateSeg button').forEach((btn) => {
-    btn.onclick = async () => {
-      settings.ttsRate = Number(btn.dataset.v);
-      panel.querySelectorAll('#ttsRateSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
-      TTS.cache.clear();
-      await saveSettings();
-      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); if (TTS.useSystem) ttsStopSystem(); ttsPlayCurrent(); }
-    };
-  });
-  panel.querySelectorAll('#ttsSleepSeg button').forEach((btn) => {
-    btn.onclick = () => {
-      TTS.sleepMinutes = Number(btn.dataset.v);
-      panel.querySelectorAll('#ttsSleepSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
-      if (TTS.sleepTimer) clearTimeout(TTS.sleepTimer);
-      if (TTS.sleepMinutes > 0) {
-        TTS.sleepTimer = setTimeout(() => { stopTts(); toast('定时关闭：听书已停止'); }, TTS.sleepMinutes * 60000);
-        toast(`将在 ${TTS.sleepMinutes} 分钟后停止听书`);
-      }
-    };
-  });
+  showTtsFloat();
   if ('mediaSession' in navigator) {
     try {
       navigator.mediaSession.metadata = new MediaMetadata({ title: R.book.title, artist: '小满阅读器听书' });
-      navigator.mediaSession.setActionHandler('play', () => panel.querySelector('#ttsPlayBtn')?.click());
-      navigator.mediaSession.setActionHandler('pause', () => panel.querySelector('#ttsPlayBtn')?.click());
+      navigator.mediaSession.setActionHandler('play', toggleTtsPlay);
+      navigator.mediaSession.setActionHandler('pause', toggleTtsPlay);
       navigator.mediaSession.setActionHandler('previoustrack', () => ttsAdvance(-1));
       navigator.mediaSession.setActionHandler('nexttrack', () => ttsAdvance(1));
     } catch { /* ignore */ }
   }
-  updateTtsPanel();
-  // 打开面板即开始朗读
-  if (!TTS.playing) panel.querySelector('#ttsPlayBtn').click();
+  // 点听书即开始朗读，浮窗控制
+  if (!TTS.playing) toggleTtsPlay();
+  else updateTtsPanel();
 }
 
 // ---------- 翻页 ----------
@@ -2176,6 +2323,8 @@ function openSyncPanel() {
 
 // ---------- 安卓返回键 / 切后台恢复 ----------
 function handleBackButton() {
+  const player = document.getElementById('ttsPlayer');
+  if (player) { player.remove(); return; } // 听书播放页先收起回浮窗
   if (closePanels()) return; // 先关弹窗/菜单/抽屉
   if (R.book) { closeReader(); return; } // 阅读中回书架
   if (Capacitor.isNativePlatform()) CapApp.exitApp(); // 书架再按才退出

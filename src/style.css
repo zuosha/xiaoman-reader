@@ -60,6 +60,8 @@ input, select { font: inherit; }
 .page p { text-indent: 2em; margin-bottom: .7em; text-align: justify; word-break: break-word; }
 .page p.no-indent { text-indent: 0; }
 .page p.cont { margin-bottom: 0; }
+a.fn-link { color: #a63d2a; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.link-back { position: absolute; left: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 40; padding: 9px 16px; border-radius: 999px; background: rgba(46,42,36,.88); color: #f5efe0; font-size: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
 .flip-layer { position: absolute; inset: 0; z-index: 10; will-change: transform; }
 .flip-layer .page { position: absolute; inset: 0; }
 .flip-layer.simulation { transform-origin: left center; transform-style: preserve-3d; }

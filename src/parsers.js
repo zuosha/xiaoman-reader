@@ -101,24 +101,69 @@ function resolvePath(baseDir, href) {
   }
   return out.join('/');
 }
+// 提取一个块级元素的纯文本，同时记录内部链接（脚注标注等）和锚点 id 的字符偏移，
+// 偏移以归一化空白后的文本为准，和最终存入章节的文本一致
+function extractBlock(el) {
+  let text = '';
+  const links = [];
+  const anchors = {};
+  const addText = (raw) => {
+    let s = String(raw).replace(/\s+/g, ' ');
+    if (!text) s = s.replace(/^ /, '');
+    else if (text.endsWith(' ') && s.startsWith(' ')) s = s.slice(1);
+    text += s;
+  };
+  const walk = (node) => {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === 3) { addText(child.nodeValue); return; }
+      if (child.nodeType !== 1) return;
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'br') { addText(' '); return; }
+      if (child.id && !(child.id in anchors)) anchors[child.id] = text.length;
+      const href = tag === 'a' ? (child.getAttribute('href') || '').trim() : '';
+      const start = text.length;
+      walk(child);
+      // 只保留书内链接（脚注/尾注/交叉引用），外链不处理
+      if (href && !/^(https?:|mailto:)/i.test(href) && text.length > start) {
+        links.push({ start, end: text.length, href });
+      }
+    });
+  };
+  if (el.id) anchors[el.id] = 0;
+  // 脚注容器常是带 id 的 div/aside 包着 p，锚点记到这一段开头
+  let anc = el.parentElement;
+  while (anc && anc.tagName.toLowerCase() !== 'body') {
+    if (anc.id && !(anc.id in anchors)) anchors[anc.id] = 0;
+    anc = anc.parentElement;
+  }
+  walk(el);
+  const trimmed = text.replace(/ +$/, '');
+  return {
+    text: trimmed,
+    links: links
+      .filter((l) => l.start < trimmed.length)
+      .map((l) => ({ ...l, end: Math.min(l.end, trimmed.length) })),
+    anchors,
+  };
+}
+
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script,style,nav').forEach((n) => n.remove());
-  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div');
+  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside');
   const paras = [];
-  const seen = new Set();
   blocks.forEach((el) => {
     // 只取叶子块，避免 div 套 p 重复
     if (el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote')) return;
-    const t = el.textContent.replace(/\s+/g, ' ').trim();
-    if (t && !seen.has(t)) {
-      seen.add(t);
-      paras.push(t);
-    }
+    const p = extractBlock(el);
+    if (p.text) paras.push(p);
   });
   if (!paras.length) {
     const t = (doc.body ? doc.body.textContent : '').replace(/[ \t]+/g, ' ').trim();
-    if (t) paras.push(...t.split(/\n+/).map((s) => s.trim()).filter(Boolean));
+    if (t) {
+      t.split(/\n+/).map((s) => s.trim()).filter(Boolean)
+        .forEach((text) => paras.push({ text, links: [], anchors: {} }));
+    }
   }
   return paras;
 }
@@ -198,18 +243,64 @@ export async function parseEpub(file) {
     .map((ref) => manifest[ref.getAttribute('idref')])
     .filter((m) => m && /html|xml/.test(m.mediaType));
   const chapters = [];
+  const pathToChapter = {};
   for (const item of spine) {
     const path = resolvePath(opfDir, item.href);
     const f = zip.file(path);
     if (!f) continue;
     const paras = htmlToParagraphs(await f.async('string'));
-    if (!paras.join('').trim()) continue;
-    const heading = paras[0] && paras[0].length <= 60 ? paras[0] : '';
+    if (!paras.some((p) => p.text.trim())) continue;
+    const heading = paras[0] && paras[0].text.length <= 60 ? paras[0].text : '';
+    // 段落偏移换算成章节文本偏移（段落以 \n 连接）
+    const anchors = {};
+    const rawLinks = [];
+    let offset = 0;
+    for (const p of paras) {
+      for (const [id, at] of Object.entries(p.anchors)) {
+        if (!(id in anchors)) anchors[id] = offset + at;
+      }
+      for (const l of p.links) rawLinks.push({ start: offset + l.start, end: offset + l.end, href: l.href });
+      offset += p.text.length + 1;
+    }
+    if (!(path in pathToChapter)) pathToChapter[path] = chapters.length;
     chapters.push({
       title: tocTitles[path] || heading || `第 ${chapters.length + 1} 章`,
-      text: paras.join('\n'),
+      text: paras.map((p) => p.text).join('\n'),
+      path,
+      anchors,
+      rawLinks,
     });
   }
   if (!chapters.length) throw new Error('EPUB 中没有可读的正文');
+  // 把链接 href 解析成 { targetChapter, targetOffset }，解析不到的丢弃
+  for (const [idx, chapter] of chapters.entries()) {
+    const dir = chapter.path.includes('/') ? chapter.path.slice(0, chapter.path.lastIndexOf('/')) : '';
+    const links = [];
+    for (const l of chapter.rawLinks) {
+      const [filePart, fragRaw] = l.href.split('#');
+      let targetChapter = idx;
+      if (filePart) {
+        const targetPath = resolvePath(dir, filePart);
+        if (!(targetPath in pathToChapter)) continue;
+        targetChapter = pathToChapter[targetPath];
+      }
+      let targetOffset = 0;
+      if (fragRaw) {
+        let frag = fragRaw;
+        try { frag = decodeURIComponent(fragRaw); } catch { /* 用原样 */ }
+        const anchors = chapters[targetChapter].anchors;
+        if (frag in anchors) targetOffset = anchors[frag];
+        else if (fragRaw in anchors) targetOffset = anchors[fragRaw];
+        else continue;
+      }
+      links.push({ start: l.start, end: l.end, targetChapter, targetOffset });
+    }
+    if (links.length) chapter.links = links;
+  }
+  for (const chapter of chapters) {
+    delete chapter.path;
+    delete chapter.anchors;
+    delete chapter.rawLinks;
+  }
   return { title, author, format: 'epub', cover, chapters };
 }

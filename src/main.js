@@ -22,16 +22,55 @@ const COLORS = {
 const HL_STYLES = { highlight: '荧光', underline: '下划线', wavy: '波浪线' };
 const FLIP_MODES = { scroll: '上下滚动', smooth: '平滑翻页', simulation: '仿真翻页', cover: '覆盖翻页' };
 const THEMES = { paper: '#f5efe0', white: '#ffffff', sepia: '#e9d8b8', dark: '#1a1c1e' };
-// 系统字体栈：优先各平台自带字体。安卓 WebView 通常只有思源黑体/宋体，
- // 楷体/仿宋/圆体多半缺失，会自动落到宋体/黑体兜底；想要真楷体可导入字体文件。
+// 字体栈：宋体/黑体用系统字体；安卓通常不自带楷体/仿宋/圆体，
+// 这三款改用开源字体按需从 CDN 下载分片（霞鹜文楷/朱雀仿宋/寒蝉全圆体，
+// 均为 OFL 授权），下载失败或离线时落回系统字体兜底。
 const FONTS = {
   default: { name: '默认', css: '-apple-system,"PingFang SC","HarmonyOS Sans SC","MiSans","Noto Sans CJK SC","Microsoft YaHei",sans-serif' },
   serif: { name: '宋体', css: '"Noto Serif CJK SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif' },
   sans: { name: '黑体', css: '"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif' },
-  kaiti: { name: '楷体', css: '"KaiTi","STKaiti","Kaiti SC","DFKai-SB","Noto Serif CJK SC",serif' },
-  fangsong: { name: '仿宋', css: '"FangSong","STFangsong","FangSong_GB2312","Noto Serif CJK SC",serif' },
-  yuanti: { name: '圆体', css: '"YouYuan","Yuanti SC","STYuanti","Noto Sans CJK SC",sans-serif' },
+  kaiti: {
+    name: '楷体', family: 'LXGW WenKai',
+    cdn: 'https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-regular.css',
+    css: '"LXGW WenKai","KaiTi","STKaiti","Kaiti SC","Noto Serif CJK SC",serif',
+  },
+  fangsong: {
+    name: '仿宋', family: 'Zhuque Fangsong (technical preview)',
+    cdn: 'https://cdn.jsdelivr.net/npm/@chinese-fonts/zqfs@3.0.0/dist/ZhuqueFangsong-Regular/result.css',
+    css: '"Zhuque Fangsong (technical preview)","FangSong","STFangsong","Noto Serif CJK SC",serif',
+  },
+  yuanti: {
+    name: '圆体', family: '寒蝉全圆体',
+    cdn: 'https://cdn.jsdelivr.net/npm/@chinese-fonts/hcqyt@2.0.0/dist/ChillRoundFRegular/result.css',
+    css: '"寒蝉全圆体","YouYuan","Yuanti SC","STYuanti","Noto Sans CJK SC",sans-serif',
+  },
 };
+const webFontPromises = {};
+const webFontReady = {};
+function ensureWebFont(key) {
+  const f = FONTS[key];
+  if (!f || !f.cdn) return Promise.resolve(true);
+  if (webFontPromises[key]) return webFontPromises[key];
+  webFontPromises[key] = (async () => {
+    await new Promise((resolve, reject) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = f.cdn;
+      link.onload = resolve;
+      link.onerror = () => reject(new Error('字体样式下载失败'));
+      document.head.appendChild(link);
+    });
+    // 用当前章节文本预载需要的分片，避免分页后字体才换上导致错位
+    const sample = `中文阅读测试${R.fullText ? R.fullText.slice(0, 3000) : ''}`;
+    await Promise.race([
+      document.fonts.load(`16px "${f.family}"`, sample),
+      new Promise((r) => setTimeout(r, 10000)),
+    ]);
+    webFontReady[key] = true;
+    return true;
+  })().catch((e) => { delete webFontPromises[key]; throw e; });
+  return webFontPromises[key];
+}
 let customFontName = ''; // 已导入的自定义字体名（存 IndexedDB，不随 WebDAV 同步）
 function fontCss() {
   if (settings.font === 'custom' && customFontName) return `"XiaomanCustomFont",${FONTS.serif.css}`;
@@ -257,7 +296,7 @@ async function importFiles(files) {
           totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
-        await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text })));
+        await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [] })));
         await DB.putBook(book);
       } else {
         toast(`不支持的格式：${file.name}`);
@@ -288,6 +327,7 @@ function loadPdfjs() {
 const R = {
   book: null, toc: [], chapterIdx: 0, chapterTitle: '', fullText: '',
   pages: [], pageIdx: 0, highlights: [], bookmarks: [],
+  chapterLinks: {}, returnStack: [],
   pdfDoc: null, pdfPage: 1, flipping: false, barsHidden: false,
 };
 let stageEl = null, basePageEl = null;
@@ -316,6 +356,8 @@ async function openBook(id) {
   const book = await DB.getBook(id);
   if (!book) return;
   R.book = book;
+  R.returnStack = [];
+  R.chapterLinks = {};
   R.highlights = await DB.listHighlights(id);
   R.bookmarks = await DB.listBookmarks(id);
   book.lastReadAt = Date.now();
@@ -384,6 +426,7 @@ function renderReaderShell() {
       ${isPdf
         ? '<div class="pdf-stage" id="pdfStage"><canvas id="pdfCanvas"></canvas></div>'
         : '<div class="page-stage" id="stage"></div>'}
+      <button class="link-back" id="linkBackBtn" hidden>↩ 返回原处</button>
       <div class="reader-bar bottom">
         <div class="bottom-row chapter-row">
           <button class="chapter-btn" id="prevChapterBtn">${isPdf ? '上一页' : '上一章'}</button>
@@ -412,6 +455,8 @@ function renderReaderShell() {
   document.getElementById('nextChapterBtn').onclick = () => jumpChapter(1);
   const slider = document.getElementById('progressSlider');
   slider.onchange = () => jumpToPercent(Number(slider.value) / 1000);
+  document.getElementById('linkBackBtn').onclick = returnFromLink;
+  updateLinkBackBtn();
   bindGestures(isPdf ? document.getElementById('pdfStage') : stageEl);
 }
 
@@ -558,22 +603,43 @@ function applyTextStyle(el) {
   el.style.fontFamily = fontCss();
 }
 
+function cacheChapterLinks(idx, chapter) {
+  // 章节文本偏移 -> 阅读器全文偏移（前面还有章节标题和换行）
+  const base = chapter.title.length + 1;
+  R.chapterLinks[idx] = (chapter.links || []).map((l) => ({
+    ...l, start: l.start + base, end: l.end + base,
+  }));
+}
+
 function segmentHtml(seg) {
   const end = seg.start + seg.text.length;
   const hits = R.highlights
     .filter((h) => h.chapter === R.chapterIdx && h.end > seg.start && h.start < end)
     .map((h) => ({ ...h, s: Math.max(h.start, seg.start) - seg.start, e: Math.min(h.end, end) - seg.start }))
     .sort((a, b) => a.s - b.s);
+  const links = (R.chapterLinks[R.chapterIdx] || [])
+    .filter((l) => l.end > seg.start && l.start < end)
+    .map((l) => ({ ...l, s: Math.max(l.start, seg.start) - seg.start, e: Math.min(l.end, end) - seg.start }));
+  // 按划线与链接的边界切分，逐段套样式，两者重叠也能正确渲染
+  const points = new Set([0, seg.text.length]);
+  hits.forEach((h) => { points.add(h.s); points.add(h.e); });
+  links.forEach((l) => { points.add(l.s); points.add(l.e); });
+  const sorted = [...points].sort((a, b) => a - b);
   let html = '';
-  let pos = 0;
-  for (const h of hits) {
-    if (h.s < pos) continue;
-    html += esc(seg.text.slice(pos, h.s));
-    const c = COLORS[h.color] || COLORS.yellow;
-    html += `<mark class="hl" data-hl="${h.id}" data-style="${h.style}" style="--hl:${c.bg};--hl-solid:${c.solid}">${esc(seg.text.slice(h.s, h.e))}</mark>`;
-    pos = h.e;
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const s = sorted[i];
+    const e = sorted[i + 1];
+    if (e <= s) continue;
+    let chunk = esc(seg.text.slice(s, e));
+    const h = hits.find((x) => x.s <= s && x.e >= e);
+    if (h) {
+      const c = COLORS[h.color] || COLORS.yellow;
+      chunk = `<mark class="hl" data-hl="${h.id}" data-style="${h.style}" style="--hl:${c.bg};--hl-solid:${c.solid}">${chunk}</mark>`;
+    }
+    const l = links.find((x) => x.s <= s && x.e >= e);
+    if (l) chunk = `<a class="fn-link" data-tc="${l.targetChapter}" data-to="${l.targetOffset}">${chunk}</a>`;
+    html += chunk;
   }
-  html += esc(seg.text.slice(pos));
   if (seg.kind === 'title') return `<div class="chapter-title" data-start="${seg.start}">${html}</div>`;
   const cls = [seg.first ? '' : 'no-indent', seg.end === false ? 'cont' : ''].filter(Boolean).join(' ');
   return `<p class="${cls}" data-start="${seg.start}">${html}</p>`;
@@ -657,6 +723,7 @@ async function loadChapter(idx, page = 0, scrollToEnd = false) {
   if (!chapter) return false;
   R.chapterIdx = idx;
   R.chapterTitle = chapter.title;
+  cacheChapterLinks(idx, chapter);
   const { full, segments } = chapterSegments(chapter.title, chapter.text);
   R.fullText = full;
   R.segments = segments;
@@ -673,6 +740,18 @@ async function loadChapter(idx, page = 0, scrollToEnd = false) {
   }
   updateChrome();
   saveProgress();
+  // 网络字体还没到时先用兜底字体排版，到达后按原进度比例重排
+  const fk = settings.font;
+  if (FONTS[fk] && FONTS[fk].cdn && !webFontReady[fk]) {
+    ensureWebFont(fk).then(() => {
+      if (settings.font !== fk || !R.book || R.flipping || settings.flipMode === 'scroll') return;
+      const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
+      R.pages = paginate(R.segments);
+      R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
+      renderBasePage();
+      updateChrome();
+    }).catch(() => {});
+  }
   return true;
 }
 
@@ -701,6 +780,40 @@ function bindMarkClicks(root) {
       if (h) showMarkEditor(h, m.getBoundingClientRect());
     };
   });
+  root.querySelectorAll('a.fn-link').forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      followLink(Number(a.dataset.tc), Number(a.dataset.to));
+    };
+  });
+}
+
+function updateLinkBackBtn() {
+  const btn = document.getElementById('linkBackBtn');
+  if (btn) btn.hidden = !R.returnStack.length;
+}
+
+// 点脚注标注：记住当前位置，跳到注释处，左下角出现「返回原处」
+async function followLink(targetChapter, targetOffset) {
+  if (!R.book || R.book.format === 'pdf') return;
+  R.returnStack.push({
+    chapterIdx: R.chapterIdx,
+    pageIdx: R.pageIdx,
+    scrollTop: basePageEl ? basePageEl.scrollTop : 0,
+  });
+  updateLinkBackBtn();
+  setBarsHidden(true);
+  const tocTitle = (R.toc[targetChapter] && R.toc[targetChapter].title) || '';
+  await jumpTo(targetChapter, 0, targetOffset + tocTitle.length + 1);
+}
+
+async function returnFromLink() {
+  const pos = R.returnStack.pop();
+  updateLinkBackBtn();
+  if (!pos) return;
+  await jumpTo(pos.chapterIdx, pos.pageIdx);
+  if (settings.flipMode === 'scroll' && basePageEl) basePageEl.scrollTop = pos.scrollTop || 0;
 }
 
 // ---------- 翻页 ----------
@@ -719,6 +832,7 @@ async function targetPosition(dir) {
   if (nc < 0 || nc >= R.toc.length) return null;
   const chapter = await DB.getChapter(R.book.id, nc);
   if (!chapter) return null;
+  cacheChapterLinks(nc, chapter);
   const { full, segments } = chapterSegments(chapter.title, chapter.text);
   // 临时切换 chapterIdx 以便高亮按目标章渲染，paginate 后恢复
   const saved = R.chapterIdx;
@@ -931,6 +1045,13 @@ async function jumpTo(chapterIdx, pageIdx = 0, highlightStart = null) {
     return;
   }
   await loadChapter(chapterIdx, pageIdx);
+  if (highlightStart != null && settings.flipMode === 'scroll' && basePageEl) {
+    let target = null;
+    basePageEl.querySelectorAll('[data-start]').forEach((el) => {
+      if (Number(el.dataset.start) <= highlightStart) target = el;
+    });
+    if (target) basePageEl.scrollTop = target.offsetTop - 12;
+  }
   if (highlightStart != null && settings.flipMode !== 'scroll') {
     const idx = R.pages.findIndex((segs) => segs.some((s) => highlightStart >= s.start && highlightStart < s.start + s.text.length));
     if (idx >= 0 && idx !== R.pageIdx) {
@@ -1001,7 +1122,7 @@ function bindGestures(el) {
     if (moved) return;
     // 点按：左右翻页，中间开关工具栏（有选字时不处理）
     if (window.getSelection && !window.getSelection().isCollapsed) return;
-    if (e.target.closest('mark.hl')) return;
+    if (e.target.closest('mark.hl, a.fn-link')) return;
     const rect = el.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
     if (ratio < 0.3) turnPage(-1);
@@ -1355,7 +1476,7 @@ function openSettings() {
     <div class="set-row"><label></label><div class="font-import">
       <button class="btn ghost font-import-btn" id="importFontBtn">导入字体文件（ttf / otf）</button>
       <input type="file" id="fontFileInput" accept=".ttf,.otf,.woff,.woff2" hidden />
-      <div class="font-tip">安卓系统通常不自带楷体/仿宋/圆体，缺失时自动用宋体/黑体替代；导入字体文件即可用上真楷体（只存本机，不同步）。</div>
+      <div class="font-tip">楷体/仿宋/圆体为开源字体（霞鹜文楷/朱雀仿宋/寒蝉全圆体），首次选用时联网下载，之后浏览器缓存；离线时自动用系统字体替代。也可以导入自己的字体文件（只存本机，不同步）。</div>
     </div></div>
     <div class="set-row"><label>背景</label><div class="seg" id="themeSeg">
       ${Object.entries(THEMES).map(([k, color]) => `<button class="theme-dot ${settings.theme === k ? 'sel' : ''}" data-v="${k}" style="background:${color}" title="${k}"></button>`).join('')}
@@ -1391,7 +1512,16 @@ function openSettings() {
     });
   };
   segBind('flipSeg', 'flipMode', repaginate);
-  segBind('fontSeg', 'font', repaginate);
+  segBind('fontSeg', 'font', async () => {
+    if (FONTS[settings.font] && FONTS[settings.font].cdn && !webFontReady[settings.font]) {
+      toast('正在下载字体…');
+      try { await ensureWebFont(settings.font); }
+      catch { toast('字体下载失败，先用系统字体替代，联网后重新选择即可'); }
+    }
+    await repaginate();
+  });
+  // 预载三款网络字体，让设置里的字体预览就是真实效果
+  Object.keys(FONTS).forEach((k) => ensureWebFont(k).catch(() => {}));
   const fontInput = panel.querySelector('#fontFileInput');
   panel.querySelector('#importFontBtn').onclick = () => fontInput.click();
   fontInput.onchange = async () => {
@@ -1575,6 +1705,7 @@ document.addEventListener('visibilitychange', () => {
   if (saved) settings = { ...settings, ...saved };
   await loadCustomFont();
   if (settings.font === 'custom' && !customFontName) settings.font = 'serif';
+  ensureWebFont(settings.font).catch(() => {});
   await loadSyncConfig();
   setSyncCallbacks({
     settings: (value) => { settings = { ...settings, ...value }; },

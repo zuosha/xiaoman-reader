@@ -784,7 +784,8 @@ function paginate(segments) {
   const padY = parseFloat(pcs.paddingTop) + parseFloat(pcs.paddingBottom);
   probe.remove();
   const width = Math.min(stageEl.clientWidth - padX, 760);
-  const height = stageEl.clientHeight - padY;
+  // 底部再预留半行：测量与实际渲染有几像素误差时，末行不会被页底裁掉一半
+  const height = stageEl.clientHeight - padY - Math.ceil(settings.fontSize * 0.5);
   const measure = document.createElement('div');
   measure.className = 'page-inner';
   measure.style.cssText = `position:absolute;visibility:hidden;width:${width}px;height:${height}px;overflow:hidden;`;
@@ -794,7 +795,7 @@ function paginate(segments) {
   let current = [];
   const fits = (segs) => {
     measure.innerHTML = segs.map(segmentHtml).join('');
-    return measure.scrollHeight <= height + 2;
+    return measure.scrollHeight <= height;
   };
   // 段落塞不进本页剩余空间时，拆出能填满本页的前半截，
   // 避免整段挪到下一页、在页底留一大块空白

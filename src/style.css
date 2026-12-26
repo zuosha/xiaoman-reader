@@ -222,7 +222,7 @@ mark.hl[data-style="wavy"] { background: transparent; text-decoration: underline
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 13px; padding: 4px 18px; opacity: .9; }
 .tool-icon { font-size: 21px; line-height: 1.1; }
 /* 上下留足边距，避免首行贴状态栏、末行被手势条挡住只显示一半 */
-.page { padding: calc(20px + env(safe-area-inset-top)) 26px calc(32px + env(safe-area-inset-bottom)); }
+.page { padding: calc(20px + env(safe-area-inset-top)) 26px calc(40px + env(safe-area-inset-bottom)); }
 
 /* ---------- v0.1.2 同步按钮 / 字体导入 ---------- */
 .sync-pill { height: 52px; padding: 0 22px; border-radius: 999px; background: #fdfbf5; font-size: 17px; font-weight: 600; color: #a63d2a; box-shadow: 0 2px 10px rgba(90,70,40,.12); }

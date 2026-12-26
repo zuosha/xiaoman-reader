@@ -728,7 +728,12 @@ function setupFlip(dir, pos) {
     if (dir > 0) {
       // 当前页掀起，目标页在底下
       const under = makePageEl(pos);
-      under.style.cssText = 'position:absolute;inset:0;z-index:1;';
+      // 注意：不能用 style.cssText 设定位，会覆盖 makePageEl 里 applyTextStyle 的字号/字体/行距，
+      // 导致目标页在动画期间以默认小字号+默认字体渲染、动画结束才恢复（翻页闪烁）
+      under.style.position = 'absolute';
+      under.style.inset = '0';
+      under.style.zIndex = '1';
+      applyTextStyle(under);
       stageEl.appendChild(under);
       layer.appendChild(cloneCurrent());
       const back = document.createElement('div');
@@ -771,7 +776,11 @@ function setupFlip(dir, pos) {
   }
   // smooth：两页一起平移
   const target = makePageEl(pos);
-  target.style.cssText = 'position:absolute;inset:0;z-index:1;';
+  // 同上：逐个设定位属性并重申文字样式，避免 cssText 覆盖字号/字体
+  target.style.position = 'absolute';
+  target.style.inset = '0';
+  target.style.zIndex = '1';
+  applyTextStyle(target);
   stageEl.appendChild(target);
   layer.appendChild(cloneCurrent());
   layer.style.zIndex = '10';

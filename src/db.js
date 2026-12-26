@@ -92,8 +92,8 @@ export const DB = {
   async putChapters(chapters) {
     // 分批事务写入并让出主线程：大书（图片多）一次写完会卡死/闪退
     const db = await openDB();
-    for (let i = 0; i < chapters.length; i += 16) {
-      const chunk = chapters.slice(i, i + 16);
+    for (let i = 0; i < chapters.length; i += 64) {
+      const chunk = chapters.slice(i, i + 64);
       await new Promise((resolve, reject) => {
         const t = db.transaction('chapters', 'readwrite');
         const store = t.objectStore('chapters');
@@ -104,6 +104,20 @@ export const DB = {
       });
       await new Promise((r) => setTimeout(r, 0));
     }
+  },
+  async deleteChapters(bookId) {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const t = db.transaction('chapters', 'readwrite');
+      const req = t.objectStore('chapters').index('bookId').openKeyCursor(IDBKeyRange.only(bookId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) { t.objectStore('chapters').delete(cursor.primaryKey); cursor.continue(); }
+      };
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
   },
   listChapters: async (bookId) => {
     const list = await getAllByBook('chapters', bookId);

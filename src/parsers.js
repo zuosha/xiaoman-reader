@@ -14,7 +14,11 @@ export function decodeText(buffer) {
 }
 
 const CHAPTER_RE =
-  /^\s*(第[0-9零一二三四五六七八九十百千万两]+[章回节卷篇部集][^\n]{0,40}|Chapter\s+\d+[^\n]{0,40}|序章|楔子|引子|尾声|后记|番外[^\n]{0,30})\s*$/i;
+  /^\s*(第\s*[0-9零一二三四五六七八九十百千万两]+\s*[章回节卷篇部集幕][^\n]{0,48}|卷[0-9零一二三四五六七八九十百]+[^\n]{0,40}|Chapter\s+\d+[^\n]{0,40}|序章|楔子|引子|尾声|后记|番外[^\n]{0,30})\s*$/i;
+export function isChapterTitleLine(t) {
+  const s = String(t || '').trim();
+  return s.length >= 2 && s.length <= 60 && CHAPTER_RE.test(s);
+}
 
 // 把 txt 全文拆成章节：[{title, text}]，text 为段落以 \n 分隔
 export function splitTxtChapters(raw) {
@@ -29,7 +33,7 @@ export function splitTxtChapters(raw) {
   };
   for (const line of lines) {
     const trimmed = line.trim();
-    if (trimmed && trimmed.length <= 50 && CHAPTER_RE.test(trimmed)) {
+    if (isChapterTitleLine(trimmed)) {
       push();
       current = { title: trimmed, body: [] };
     } else {
@@ -150,17 +154,20 @@ function extractBlock(el) {
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script,style,nav').forEach((n) => n.remove());
-  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside,figure');
+  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside,figure,figcaption');
   const paras = [];
   const seenImgs = new Set();
   const pushImg = (img) => {
     if (seenImgs.has(img)) return;
     seenImgs.add(img);
-    const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
+    const srcset = (img.getAttribute('srcset') || '').split(',')[0].trim().split(/\s+/)[0];
+    const src = img.getAttribute('src') || img.getAttribute('data-src') || srcset
+      || img.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+      || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
     if (src) paras.push({ text: `[[IMG:${src}]]`, links: [], anchors: {}, imageSrc: src });
   };
   blocks.forEach((el) => {
-    const hasInnerBlock = el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote');
+    const hasInnerBlock = el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption');
     if (hasInnerBlock) {
       // 容器块（figure/div 包着图片+图注等）：图片不能丢，文字交给内层块
       el.querySelectorAll('img,image').forEach(pushImg);
@@ -169,8 +176,9 @@ function htmlToParagraphs(html) {
     el.querySelectorAll('img,image').forEach(pushImg);
     const p = extractBlock(el);
     if (p.text) {
-      // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记
-      if (/^H[2-6]$/.test(el.tagName)) p.text = `[[H]]${p.text}`;
+      // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记；图注单独标记不凸显
+      if (el.tagName === 'FIGCAPTION' || /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(p.text)) p.text = `[[CAP]]${p.text}`;
+      else if (/^H[2-6]$/.test(el.tagName)) p.text = `[[H]]${p.text}`;
       paras.push(p);
     }
   });
@@ -189,7 +197,7 @@ function htmlToParagraphs(html) {
 async function shrinkImageDataUrl(dataUrl) {
   // 大图缩到最宽 1400px 再存：20MB epub 多为图片，缩小后导入/同步都不易爆内存
   try {
-    if (dataUrl.length < 600 * 1024 || typeof createImageBitmap !== 'function') return dataUrl;
+    if (dataUrl.length < 3 * 1024 * 1024 || typeof createImageBitmap !== 'function') return dataUrl;
     const blob = await (await fetch(dataUrl)).blob();
     const bmp = await createImageBitmap(blob);
     const scale = Math.min(1, 1400 / bmp.width);
@@ -202,8 +210,34 @@ async function shrinkImageDataUrl(dataUrl) {
   } catch { return dataUrl; }
 }
 
+async function blobToDataUrl(blob) {
+  if (typeof FileReader !== 'function') {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
+    return `data:${blob.type || 'application/octet-stream'};base64,${btoa(bin)}`;
+  }
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
 export async function parseEpub(file, onProgress) {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  // zip 内文件名可能带 URL 编码或大小写差异，建一张归一化索引兜底查找
+  const zipIndex = {};
+  Object.keys(zip.files).forEach((name) => {
+    zipIndex[name] = name;
+    try { zipIndex[decodeURIComponent(name)] = name; } catch { /* ignore */ }
+    zipIndex[name.toLowerCase()] = name;
+  });
+  const zipFile = (path) => zip.file(path)
+    || zip.file(zipIndex[path] || '')
+    || zip.file(zipIndex[String(path).toLowerCase()] || '')
+    || null;
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) throw new Error('不是有效的 EPUB 文件');
   const container = xmlDoc(await containerFile.async('string'));
@@ -266,10 +300,9 @@ export async function parseEpub(file, onProgress) {
     if (meta) coverItem = manifest[meta.getAttribute('content')];
   }
   if (coverItem) {
-    const coverFile = zip.file(resolvePath(opfDir, coverItem.href));
+    const coverFile = zipFile(resolvePath(opfDir, coverItem.href));
     if (coverFile) {
-      const base64 = await coverFile.async('base64');
-      cover = `data:${coverItem.mediaType || 'image/jpeg'};base64,${base64}`;
+      cover = await blobToDataUrl(await coverFile.async('blob'));
     }
   }
 
@@ -278,13 +311,15 @@ export async function parseEpub(file, onProgress) {
     .filter((m) => m && /html|xml/.test(m.mediaType));
   const chapters = [];
   const pathToChapter = {};
+  const imageCache = {};
   let spineDone = 0;
+  let lastYield = Date.now();
   for (const item of spine) {
     spineDone++;
     if (onProgress) onProgress(spineDone, spine.length);
-    if (spineDone % 4 === 0) await new Promise((r) => setTimeout(r, 0)); // 大 epub 解析让出主线程，防卡死闪退
+    if (Date.now() - lastYield > 60) { lastYield = Date.now(); await new Promise((r) => setTimeout(r, 0)); }
     const path = resolvePath(opfDir, item.href);
-    const f = zip.file(path);
+    const f = zipFile(path);
     if (!f) continue;
     let paras = htmlToParagraphs(await f.async('string'));
     if (!paras.some((p) => p.text.trim())) continue;
@@ -305,15 +340,18 @@ export async function parseEpub(file, onProgress) {
           resolvedParas.push({ ...p, text: `[[IMG:${imageIds[imgPath]}]]` });
           continue;
         }
-        const imgFile = zip.file(imgPath);
+        const imgFile = zipFile(imgPath);
         if (imgFile) {
-          const base64 = await imgFile.async('base64');
-          if (base64.length < 8 * 1024 * 1024) {
+          if (imageCache[imgPath]) {
+            dataUrl = imageCache[imgPath];
+          } else {
+            const blob = await imgFile.async('blob');
             const ext = imgPath.split('.').pop().toLowerCase();
-            const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'image/jpeg';
-            dataUrl = await shrinkImageDataUrl(`data:${mime};base64,${base64}`);
-            imageIds[imgPath] = `img${images.length}`;
+            const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' }[ext] || 'image/jpeg';
+            dataUrl = await shrinkImageDataUrl(await blobToDataUrl(new Blob([blob], { type: mime })));
+            imageCache[imgPath] = dataUrl;
           }
+          imageIds[imgPath] = `img${images.length}`;
         }
       }
       if (dataUrl) {
@@ -324,11 +362,12 @@ export async function parseEpub(file, onProgress) {
       // 取不到的图片段直接丢弃，不留标记
     }
     paras = resolvedParas;
-    const heading = paras[0] && paras[0].text.length <= 60 ? paras[0].text : '';
+    const firstPlain = paras[0] ? paras[0].text.replace(/^\[\[H\]\]/, '') : '';
+    const heading = isChapterTitleLine(firstPlain) ? firstPlain : '';
     const chapterTitle = tocTitles[path] || heading || `第 ${chapters.length + 1} 章`;
     // 正文第一段就是章节标题时去掉，避免标题出现两次（阅读器会单独渲染标题）；
     // 标题段上的锚点保留到下一段开头，书内链接仍能跳到本章
-    if (paras.length > 1 && paras[0].text === chapterTitle) {
+    if (paras.length > 1 && (paras[0].text === chapterTitle || paras[0].text === `[[H]]${chapterTitle}`)) {
       const dropped = paras.shift();
       for (const id of Object.keys(dropped.anchors)) {
         if (!(id in paras[0].anchors)) paras[0].anchors[id] = 0;
@@ -346,14 +385,45 @@ export async function parseEpub(file, onProgress) {
       offset += p.text.length + 1;
     }
     if (!(path in pathToChapter)) pathToChapter[path] = chapters.length;
-    chapters.push({
-      title: chapterTitle,
-      text: paras.map((p) => p.text).join('\n'),
-      ...(images.length ? { images } : {}),
-      path,
-      anchors,
-      rawLinks,
-    });
+    // 一个 spine 文件里塞了多章（第一篇/第1集/第001章 这类标题在正文里）时按标题拆开，
+    // 否则目录只认到文件级、章节标题全埋在正文里
+    const parts = [{ title: chapterTitle, paras: [] }];
+    for (const p of paras) {
+      const plain = p.text.replace(/^\[\[H\]\]/, '');
+      if (p.text.startsWith('[[H]]') && isChapterTitleLine(plain)
+          && (parts[parts.length - 1].paras.length || parts.length > 1)) {
+        parts.push({ title: plain, paras: [] });
+      } else if (p.text.startsWith('[[H]]') && isChapterTitleLine(plain) && !parts[0].paras.length) {
+        parts[0].title = plain; // 文件开头就是章标题：用作本章标题，不重复进正文
+      } else {
+        parts[parts.length - 1].paras.push(p);
+      }
+    }
+    for (const part of parts) {
+      // 篇/集这类只有标题、正文在下一章的也保留进目录
+      if (!part.paras.some((p) => p.text.trim()) && !isChapterTitleLine(part.title)) continue;
+      const partText = part.paras.map((p) => p.text).join('\n');
+      const partImages = images.filter((img) => partText.includes(`[[IMG:${img.id}]]`));
+      // 锚点/链接偏移按拆分后的本章文本重算
+      const partAnchors = {};
+      const partRawLinks = [];
+      let pOff = 0;
+      for (const pp of part.paras) {
+        for (const [id, at] of Object.entries(pp.anchors)) {
+          if (!(id in partAnchors)) partAnchors[id] = pOff + at;
+        }
+        for (const l of pp.links) partRawLinks.push({ start: pOff + l.start, end: pOff + l.end, href: l.href });
+        pOff += pp.text.length + 1;
+      }
+      chapters.push({
+        title: part.title,
+        text: partText,
+        ...(partImages.length ? { images: partImages } : {}),
+        path,
+        anchors: partAnchors,
+        rawLinks: partRawLinks,
+      });
+    }
   }
   if (!chapters.length) throw new Error('EPUB 中没有可读的正文');
   // 把链接 href 解析成 { targetChapter, targetOffset }，解析不到的丢弃

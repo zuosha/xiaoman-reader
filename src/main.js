@@ -140,7 +140,14 @@ function fmtWords(n) {
 const shelfBatch = { on: false, selected: new Set() };
 
 async function renderShelf() {
-  const books = (await DB.listBooks()).sort((a, b) => (b.lastReadAt || b.createdAt) - (a.lastReadAt || a.createdAt));
+  const sortMode = settings.shelfSort || 'recentRead';
+  const sorters = {
+    recentRead: (a, b) => (b.lastReadAt || b.createdAt) - (a.lastReadAt || a.createdAt),
+    recentImport: (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+    title: (a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN'),
+    author: (a, b) => String(a.author || '').localeCompare(String(b.author || ''), 'zh-CN'),
+  };
+  const books = (await DB.listBooks()).sort(sorters[sortMode] || sorters.recentRead);
   const cont = books.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999) || books[0];
   const [allBm, allHl] = await Promise.all([DB.listAllBookmarks(), DB.listAllHighlights()]);
   const counts = {};
@@ -179,7 +186,13 @@ async function renderShelf() {
           </div>
         </div>` : ''}
       ${books.length ? `<div class="shelf-section"><span>全部书籍</span>
-          <button class="batch-toggle" id="batchToggle">${shelfBatch.on ? '完成' : '批量管理'}</button></div>
+          <span class="shelf-tools">
+            <select id="shelfSort" class="shelf-sort" title="排列方式">
+              ${[['recentRead', '最近阅读'], ['recentImport', '最近导入'], ['title', '按书名'], ['author', '按作者']]
+                .map(([v, label]) => `<option value="${v}" ${sortMode === v ? 'selected' : ''}>${label}</option>`).join('')}
+            </select>
+            <button class="batch-toggle" id="batchToggle">${shelfBatch.on ? '完成' : '批量管理'}</button>
+          </span></div>
         <div class="book-grid">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
         : `<div class="empty">书架还是空的<br/>点右上角「导入书籍」，把 txt / epub / pdf 加进来吧</div>`}
       <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
@@ -197,6 +210,12 @@ async function renderShelf() {
   document.getElementById('cloudBtn').onclick = openCloudPanel;
   document.getElementById('shelfMenuBtn').onclick = openSyncPanel;
   document.getElementById('fileInput').onchange = (e) => importFiles([...e.target.files]);
+  const sortSelect = document.getElementById('shelfSort');
+  if (sortSelect) sortSelect.onchange = async () => {
+    settings.shelfSort = sortSelect.value;
+    await saveSettings();
+    renderShelf();
+  };
   const batchToggle = document.getElementById('batchToggle');
   if (batchToggle) batchToggle.onclick = () => {
     shelfBatch.on = !shelfBatch.on;
@@ -244,9 +263,11 @@ async function handleBatchAction(action, books) {
   try {
     if (action === 'upload') {
       if (!requireSync()) return;
-      toast(`正在上传 ${selected.length} 本到云端…`);
-      await uploadBooksToCloud(selected.map((b) => b.id));
-      toast('已上传到云端');
+      const progress = showProgressModal('上传到云端');
+      try {
+        await uploadBooksToCloud(selected.map((b) => b.id), progress.update);
+        toast('已上传到云端');
+      } finally { progress.close(); }
     } else if (action === 'uncloud') {
       if (!requireSync()) return;
       if (!confirm(`把选中的 ${selected.length} 本从云端移除？本地副本保留，其他设备上的副本会变为本地书。`)) return;
@@ -264,7 +285,7 @@ async function handleBatchAction(action, books) {
         await DB.deleteBook(b.id);
         await deleteCloudContent(b);
       }
-      if (isConfigured()) await syncNow().catch(() => {});
+      if (isConfigured()) syncNow().catch(() => {});
       toast('已彻底删除');
     }
   } catch (err) {
@@ -324,9 +345,11 @@ function openBookMenu(book, anchor) {
     closePanels();
     if (!requireSync()) return;
     try {
-      toast(`正在上传《${book.title}》到云端…`);
-      await uploadBooksToCloud([book.id]);
-      toast('已上传到云端');
+      const progress = showProgressModal('上传到云端');
+      try {
+        await uploadBooksToCloud([book.id], progress.update);
+        toast('已上传到云端');
+      } finally { progress.close(); }
     } catch (err) { toast(`上传失败：${err.message || err}`); }
     renderShelf();
   };
@@ -355,7 +378,7 @@ function openBookMenu(book, anchor) {
       await noteDeletion('book', book.id);
       await DB.deleteBook(book.id);
       await deleteCloudContent(book);
-      if (isConfigured()) await syncNow().catch(() => {});
+      if (isConfigured()) syncNow().catch(() => {});
       toast('已彻底删除');
       renderShelf();
     }
@@ -416,7 +439,7 @@ async function importFiles(files) {
         const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file);
         const book = {
           id, title: parsed.title, author: parsed.author, format: parsed.format, cover: parsed.cover,
-          totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), cloud: false, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
+          totalChapters: parsed.chapters.length, chapterTitles: parsed.chapters.map((c) => c.title), wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), cloud: false, createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
         await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })));
@@ -490,14 +513,21 @@ async function openBook(id) {
   if (book.format === 'pdf') {
     const data = await DB.getFile(id);
     const pdfjs = await loadPdfjs();
-    R.pdfDoc = await pdfjs.getDocument({ data: data.slice(0) }).promise;
+    R.pdfDoc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
     R.pdfPage = clamp(((book.progress && book.progress.chapter) || 0) + 1, 1, R.pdfDoc.numPages);
     R.toc = await pdfToc(R.pdfDoc);
     renderReaderShell();
     await renderPdfPage();
   } else {
-    const chapters = await DB.listChapters(id);
-    R.toc = chapters.map((c) => ({ idx: c.idx, title: c.title }));
+    if (book.chapterTitles && book.chapterTitles.length) {
+      R.toc = book.chapterTitles.map((title, idx) => ({ idx, title }));
+    } else {
+      // 旧书没有目录缓存：加载一次并存回书记录，下次打开不再全量读章节
+      const chapters = await DB.listChapters(id);
+      R.toc = chapters.map((c) => ({ idx: c.idx, title: c.title }));
+      book.chapterTitles = R.toc.map((c) => c.title);
+      DB.putBook(book).catch(() => {});
+    }
     renderReaderShell();
     const startChapter = clamp((book.progress && book.progress.chapter) || 0, 0, Math.max(0, R.toc.length - 1));
     await loadChapter(startChapter, (book.progress && book.progress.page) || 0);
@@ -638,7 +668,10 @@ function openReaderMenu(anchor) {
 
 async function closeReader() {
   stopTts();
+  const wasCloud = R.book && R.book.cloud;
   await saveProgress();
+  // 回书架时立刻把进度推到云端，不等防抖
+  if (wasCloud && isConfigured()) syncNow().catch(() => {});
   if (R.pdfDoc) { try { await R.pdfDoc.destroy(); } catch { /* ignore */ } R.pdfDoc = null; }
   R.book = null;
   closePanels();
@@ -663,7 +696,8 @@ async function saveProgress() {
   R.book.lastReadAt = Date.now();
   R.book.updatedAt = Date.now();
   await DB.putBook(R.book);
-  scheduleSync();
+  // 云端书的阅读进度自动同步（防抖），不用手动点同步
+  if (R.book.cloud) scheduleSync();
 }
 
 function setBarsHidden(hidden) {
@@ -686,16 +720,40 @@ function updateChrome() {
 }
 
 // ---------- 分页 ----------
+function normalizeTitle(t) {
+  const digits = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  return String(t || '')
+    .replace(/第([一二三四五六七八九十百千]+)([章节回])/, (m, num, unit) => {
+      let n = 0;
+      if (num.length === 1) n = digits[num] || num;
+      else if (num.startsWith('十')) n = 10 + (digits[num[1]] || 0);
+      else if (num[1] === '十') n = (digits[num[0]] || 0) * 10 + (digits[num[2]] || 0);
+      return `第${n}${unit}`;
+    })
+    .replace(/[\s　:：、，.。·\-—_《》「」『』()（）【】[\]]/g, '')
+    .toLowerCase();
+}
+
 function chapterSegments(title, text) {
   const full = `${title}\n${text}`;
   const segments = [{ text: title, start: 0, kind: 'title' }];
   let offset = title.length + 1;
+  let checkedFirstPara = false;
   for (const para of text.split('\n')) {
     // 整段作为一个 segment，分页时由 splitToFit 按页拆分；
     // 以前按句切块渲染成多个 <p>，段落中间会出现假换行
     const imgMatch = para.match(/^\[\[IMG:(.+)\]\]$/);
-    if (imgMatch) segments.push({ text: para, start: offset, kind: 'img', imgId: imgMatch[1] });
-    else segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
+    if (imgMatch) {
+      segments.push({ text: para, start: offset, kind: 'img', imgId: imgMatch[1] });
+    } else if (!checkedFirstPara && para.trim()
+      && normalizeTitle(para) === normalizeTitle(title)) {
+      // 正文首段就是章节标题（旧书解析时没去掉）：隐藏渲染，偏移不变
+      segments.push({ text: para, start: offset, kind: 'hidden' });
+      checkedFirstPara = true;
+    } else {
+      if (para.trim()) checkedFirstPara = true;
+      segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
+    }
     offset += para.length + 1;
   }
   return { full, segments };
@@ -722,6 +780,7 @@ function cacheChapterImages(idx, chapter) {
 }
 
 function segmentHtml(seg) {
+  if (seg.kind === 'hidden') return '';
   if (seg.kind === 'img') {
     const data = (R.chapterImages[R.chapterIdx] || {})[seg.imgId];
     if (!data) return '';
@@ -784,29 +843,31 @@ function paginate(segments) {
   const padY = parseFloat(pcs.paddingTop) + parseFloat(pcs.paddingBottom);
   probe.remove();
   const width = Math.min(stageEl.clientWidth - padX, 760);
-  // 底部再预留半行：测量与实际渲染有几像素误差时，末行不会被页底裁掉一半
-  const height = stageEl.clientHeight - padY - Math.ceil(settings.fontSize * 0.5);
+  // 底部预留一整行：测量与实际渲染有误差时，末行不会被页底裁掉一半
+  const height = stageEl.clientHeight - padY - Math.ceil(settings.fontSize * settings.lineHeight);
   const measure = document.createElement('div');
   measure.className = 'page-inner';
   measure.style.cssText = `position:absolute;visibility:hidden;width:${width}px;height:${height}px;overflow:hidden;`;
   applyTextStyle(measure);
   stageEl.appendChild(measure);
-  const pages = [];
-  let current = [];
-  const fits = (segs) => {
-    measure.innerHTML = segs.map(segmentHtml).join('');
+  // 增量测量：逐段追加 HTML 只测 scrollHeight，避免整页反复重排（打开书籍更快）
+  const htmlCache = new Map();
+  const htmlOf = (seg) => {
+    if (!htmlCache.has(seg)) htmlCache.set(seg, segmentHtml(seg));
+    return htmlCache.get(seg);
+  };
+  const fitsHtml = (html) => {
+    measure.innerHTML = html;
     return measure.scrollHeight <= height;
   };
-  // 段落塞不进本页剩余空间时，拆出能填满本页的前半截，
-  // 避免整段挪到下一页、在页底留一大块空白
-  const splitToFit = (base, seg) => {
+  const splitToFit = (baseHtml, seg) => {
     if (seg.kind !== 'para' || seg.text.length < 16) return null;
     let lo = 0;
     let hi = seg.text.length - 1;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
       const head = { ...seg, text: seg.text.slice(0, mid), end: false };
-      if (fits([...base, head])) lo = mid;
+      if (fitsHtml(baseHtml + segmentHtml(head))) lo = mid;
       else hi = mid - 1;
     }
     if (lo < 8) return null;
@@ -815,25 +876,31 @@ function paginate(segments) {
       { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: false },
     ];
   };
+  const pages = [];
+  let current = [];
+  let currentHtml = '';
   const queue = [...segments];
   while (queue.length) {
     const seg = queue.shift();
-    if (fits([...current, seg])) {
+    const segHtml = htmlOf(seg);
+    if (fitsHtml(currentHtml + segHtml)) {
       current.push(seg);
+      currentHtml += segHtml;
     } else if (current.length) {
-      const split = splitToFit(current, seg);
+      const split = splitToFit(currentHtml, seg);
       if (split) current.push(split[0]);
       pages.push(current);
       current = [];
+      currentHtml = '';
       queue.unshift(split ? split[1] : seg);
     } else {
-      // 单段比整页还高（极小屏幕/超大字号兜底）：拆出填满一页的部分
-      const split = splitToFit([], seg);
+      const split = splitToFit('', seg);
       if (split) {
         pages.push([split[0]]);
         queue.unshift(split[1]);
       } else {
         current.push(seg);
+        currentHtml += segHtml;
       }
     }
   }
@@ -2121,19 +2188,35 @@ function openSettings() {
 }
 
 // ---------- PDF ----------
+let pdfRenderTask = null;
 async function renderPdfPage() {
   const canvas = document.getElementById('pdfCanvas');
   const stage = document.getElementById('pdfStage');
   if (!canvas || !R.pdfDoc) return;
+  if (pdfRenderTask) { try { pdfRenderTask.cancel(); } catch { /* ignore */ } }
   const page = await R.pdfDoc.getPage(R.pdfPage);
   const baseViewport = page.getViewport({ scale: 1 });
   const fitWidth = Math.min(stage.clientWidth - 20, 900);
-  const scale = (fitWidth / baseViewport.width) * Math.min(window.devicePixelRatio || 1, 2);
+  // 限制画布像素总量，避免大 PDF 在安卓 WebView 里因内存闪退
+  let scale = (fitWidth / baseViewport.width) * Math.min(window.devicePixelRatio || 1, 1.5);
+  const maxPixels = 2048 * 2048;
+  const pixels = baseViewport.width * scale * baseViewport.height * scale;
+  if (pixels > maxPixels) scale *= Math.sqrt(maxPixels / pixels);
   const viewport = page.getViewport({ scale });
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  canvas.style.width = `${viewport.width / Math.min(window.devicePixelRatio || 1, 2)}px`;
-  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  canvas.style.width = `${fitWidth}px`;
+  canvas.style.height = 'auto';
+  pdfRenderTask = page.render({ canvasContext: canvas.getContext('2d'), viewport });
+  try {
+    await pdfRenderTask.promise;
+  } catch (err) {
+    if (err && err.name !== 'RenderingCancelledException') throw err;
+    return;
+  } finally {
+    pdfRenderTask = null;
+    page.cleanup();
+  }
   stage.scrollTop = 0;
 }
 
@@ -2212,8 +2295,10 @@ async function openCloudPanel() {
     const metas = selectedMetas();
     if (!metas.length) { toast('先勾选要下载的书'); return; }
     try {
-      toast(`正在下载 ${metas.length} 本到本地…`);
-      await downloadCloudBooks(metas);
+      const progress = showProgressModal('下载到本地');
+      try {
+        await downloadCloudBooks(metas, progress.update);
+      } finally { progress.close(); }
       toast('下载完成，已加入书架');
       closePanels();
       renderShelf();
@@ -2243,14 +2328,49 @@ function syncStatusHtml() {
     : `WebDAV 已配置 · 上次同步：${when}`}</div>`;
 }
 
+// 上传/下载进度弹窗
+function showProgressModal(title) {
+  closePanels();
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  const panel = document.createElement('div');
+  panel.className = 'settings progress-modal';
+  panel.innerHTML = `
+    <div class="drawer-head" style="padding:0 0 12px;border:none"><span>${esc(title)}</span></div>
+    <div class="progress-bar big"><i id="progFill" style="width:0%"></i></div>
+    <div class="progress-text" id="progText">准备中…</div>`;
+  document.body.append(scrim, panel);
+  return {
+    update({ current, total, title: bookTitle }) {
+      const pct = total ? Math.round((current / total) * 100) : 100;
+      panel.querySelector('#progFill').style.width = `${pct}%`;
+      panel.querySelector('#progText').textContent =
+        `${current} / ${total} 本（${pct}%）${bookTitle ? ` · 《${bookTitle}》` : ''}`;
+    },
+    close() { scrim.remove(); panel.remove(); },
+  };
+}
+
 async function handleSyncButton(btn) {
   if (!isConfigured()) { openSyncPanel(); return; }
+  const books = await DB.listBooks();
+  const localOnly = books.filter((b) => !b.cloud);
+  let uploadAll = false;
+  if (localOnly.length) {
+    uploadAll = confirm(
+      `书架有 ${localOnly.length} 本本地书还没上传云端。\n\n点「确定」：把本地书全部上传并同步\n点「取消」：只同步已上传的书`,
+    );
+  }
   if (btn) { btn.disabled = true; btn.textContent = '⇅ 同步中…'; }
+  const progress = showProgressModal(uploadAll ? '上传并同步' : '同步中');
   try {
-    const r = await syncNow();
-    toast(`同步完成，书架共 ${r.books} 本书`);
+    if (uploadAll) await uploadBooksToCloud(localOnly.map((b) => b.id), progress.update);
+    else await syncNow(progress.update);
+    toast('同步完成');
   } catch (e) {
     toast(`同步失败：${e.message || e}`);
+  } finally {
+    progress.close();
   }
   if (!R.book) renderShelf();
 }
@@ -2337,6 +2457,10 @@ if (Capacitor.isNativePlatform()) {
   });
 }
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden && R.book && R.book.cloud && isConfigured()) {
+    // 切后台前把阅读进度推到云端
+    saveProgress().then(() => syncNow()).catch(() => {});
+  }
   if (!document.hidden && !R.book) { closePanels(); renderShelf(); }
 });
 

@@ -173,6 +173,10 @@ mark.hl[data-style="wavy"] { background: transparent; text-decoration: underline
 .continue-card .progress-bar i { background: #a63d2a; }
 .shelf-section { font-size: 18px; font-weight: 700; color: #6d6152; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; }
 .batch-toggle { font-size: 14px; font-weight: 600; color: #a63d2a; background: #fdfbf5; border-radius: 999px; padding: 6px 16px; box-shadow: 0 2px 8px rgba(90,70,40,.10); }
+.shelf-tools { display: flex; align-items: center; gap: 8px; }
+.shelf-sort { font-size: 14px; color: #6d6152; background: #fdfbf5; border: none; border-radius: 999px; padding: 6px 10px; box-shadow: 0 2px 8px rgba(90,70,40,.10); }
+.progress-modal .progress-bar.big { height: 10px; border-radius: 999px; }
+.progress-text { margin-top: 10px; font-size: 14px; color: #6d6152; text-align: center; }
 .cloud-tag { color: #3a6b5d; font-weight: 600; }
 .local-tag { color: #a89a83; }
 .book-card.batch-sel .book-cover { outline: 3px solid #a63d2a; outline-offset: 2px; }

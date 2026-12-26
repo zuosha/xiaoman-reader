@@ -41,6 +41,36 @@ import okio.ByteString;
 @CapacitorPlugin(name = "WebDav")
 public class WebDavPlugin extends Plugin {
 
+    @Override
+    public void load() {
+        // 关掉安卓系统选字浮窗（复制/分享/全选）：用动态代理包装窗口回调，
+        // 拦下浮动 ActionMode，其余回调原样转发。阅读器有自己的标记工具栏。
+        try {
+            android.view.Window window = getActivity().getWindow();
+            final android.view.Window.Callback original = window.getCallback();
+            if (original == null) return;
+            android.view.Window.Callback proxy = (android.view.Window.Callback) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[]{android.view.Window.Callback.class},
+                    (proxyObj, method, args) -> {
+                        if (method.getName().equals("onWindowStartingActionMode")
+                                && args != null && args.length == 2
+                                && args[1] instanceof Integer
+                                && (Integer) args[1] == android.view.ActionMode.TYPE_FLOATING) {
+                            return null;
+                        }
+                        try {
+                            return method.invoke(original, args);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+            window.setCallback(proxy);
+        } catch (Exception ignored) {
+            // 拦不住时忽略，标记工具栏在底部也不会被挡
+        }
+    }
+
 
 
     private final OkHttpClient client = new OkHttpClient.Builder()

@@ -225,7 +225,7 @@ async function applyMerged(merged, local) {
 }
 
 // ---------- 同步主流程 ----------
-export function syncNow() {
+export function syncNow(onProgress) {
   if (syncing) return syncing;
   syncing = (async () => {
     if (!isConfigured()) throw new Error('尚未配置 WebDAV');
@@ -240,10 +240,16 @@ export function syncNow() {
       const merged = mergeLibraries(local, remote);
       await applyMerged(merged, local);
       const localIds = new Set(local.allBooks.map((b) => b.id));
-      for (const book of merged.books) {
-        if (!localIds.has(book.id)) continue; // 仅云端的书内容已在云端
+      const toSync = merged.books.filter((b) => localIds.has(b.id));
+      let done = 0;
+      for (const book of toSync) {
+        if (onProgress) onProgress({ current: done, total: toSync.length, title: book.title });
         await uploadBookContent(book, remote.books);
         await downloadMissingContent(book);
+        done++;
+        if (onProgress) onProgress({ current: done, total: toSync.length, title: book.title });
+        // 让出主线程，避免批量大书上传时界面卡死/被系统杀掉
+        await new Promise((r) => setTimeout(r, 0));
       }
       const put = await dav('PUT', 'library.json', serializeLibrary(merged), 'application/json; charset=utf-8');
       if (put.status >= 400) throw new Error(`上传索引失败（${put.status}）`);
@@ -285,14 +291,14 @@ export async function fetchCloudCatalog() {
 }
 
 // 把本地书上传到云端（标记后同步，内容随同步上传）
-export async function uploadBooksToCloud(ids) {
+export async function uploadBooksToCloud(ids, onProgress) {
   const books = await DB.listBooks();
   for (const book of books) {
     if (ids.includes(book.id) && !book.cloud) {
       await DB.putBook({ ...book, cloud: true, updatedAt: Date.now() });
     }
   }
-  return syncNow();
+  return syncNow(onProgress);
 }
 
 // 从云端移除（保留本地副本）：记 uncloud 墓碑、删云端内容文件、同步索引
@@ -308,11 +314,15 @@ export async function removeBooksFromCloud(books) {
 }
 
 // 把云端书下载到本地书架（内容+书签划线）
-export async function downloadCloudBooks(metas) {
+export async function downloadCloudBooks(metas, onProgress) {
   const localIds = new Set((await DB.listBooks()).map((b) => b.id));
+  let done = 0;
   for (const meta of metas) {
+    if (onProgress) onProgress({ current: done, total: metas.length, title: meta.title });
     if (!localIds.has(meta.id)) await DB.putBook({ ...meta, cloud: true });
     await downloadMissingContent(meta);
+    done++;
+    if (onProgress) onProgress({ current: done, total: metas.length, title: meta.title });
   }
   return syncNow();
 }

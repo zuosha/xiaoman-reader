@@ -68,18 +68,39 @@ export const DB = {
   getBook: (id) => get('books', id),
   putBook: (book) => put('books', book),
   async deleteBook(id) {
-    const chapters = await getAllByBook('chapters', id);
-    const bookmarks = await getAllByBook('bookmarks', id);
-    const highlights = await getAllByBook('highlights', id);
-    await Promise.all([
-      ...chapters.map((c) => del('chapters', c.id)),
-      ...bookmarks.map((b) => del('bookmarks', b.id)),
-      ...highlights.map((h) => del('highlights', h.id)),
-      del('files', id),
-      del('books', id),
-    ]);
+    // 单事务按索引游标删除，不把整本书章节读进内存（大书删除不再卡/闪退）
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const t = db.transaction(['chapters', 'bookmarks', 'highlights', 'files', 'books'], 'readwrite');
+      for (const store of ['chapters', 'bookmarks', 'highlights']) {
+        const req = t.objectStore(store).index('bookId').openKeyCursor(IDBKeyRange.only(id));
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            t.objectStore(store).delete(cursor.primaryKey);
+            cursor.continue();
+          }
+        };
+      }
+      t.objectStore('files').delete(id);
+      t.objectStore('books').delete(id);
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
   },
-  putChapters: (chapters) => Promise.all(chapters.map((c) => put('chapters', c))),
+  async putChapters(chapters) {
+    // 单事务批量写入，导入大书不再逐章开事务
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const t = db.transaction('chapters', 'readwrite');
+      const store = t.objectStore('chapters');
+      for (const c of chapters) store.put(c);
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  },
   listChapters: async (bookId) => {
     const list = await getAllByBook('chapters', bookId);
     return list.sort((a, b) => a.idx - b.idx);

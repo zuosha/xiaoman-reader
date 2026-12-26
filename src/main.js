@@ -1532,8 +1532,9 @@ function showSelToolbar(rangeInfo) {
 
 function positionToolbar(el) {
   // 固定在屏幕底部：安卓系统选字浮窗会贴着选区弹出，放选区旁会被它挡住
-  el.style.left = '50%';
-  el.style.transform = 'translateX(-50%)';
+  el.style.left = '0';
+  el.style.right = '0';
+  el.style.marginInline = 'auto';
   el.style.bottom = 'calc(18px + env(safe-area-inset-bottom))';
   el.style.top = 'auto';
 }

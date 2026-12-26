@@ -41,6 +41,49 @@ import okio.ByteString;
 @CapacitorPlugin(name = "WebDav")
 public class WebDavPlugin extends Plugin {
 
+    @Override
+    public void load() {
+        // 关掉安卓系统选字浮窗（复制/分享/全选）：WebView 没有自己的开关，
+        // 但可以拦下窗口的浮动 ActionMode，阅读器有自己的标记工具栏。
+        try {
+            android.view.Window window = getActivity().getWindow();
+            final android.view.Window.Callback original = window.getCallback();
+            if (original == null) return;
+            window.setCallback(new android.view.Window.Callback() {
+                @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) { return original.dispatchKeyEvent(e); }
+                @Override public boolean dispatchKeyShortcutEvent(android.view.KeyEvent e) { return original.dispatchKeyShortcutEvent(e); }
+                @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) { return original.dispatchTouchEvent(e); }
+                @Override public boolean dispatchTrackballEvent(android.view.MotionEvent e) { return original.dispatchTrackballEvent(e); }
+                @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) { return original.dispatchGenericMotionEvent(e); }
+                @Override public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent e) { return original.dispatchPopulateAccessibilityEvent(e); }
+                @Override public android.view.View onCreatePanelView(int featureId) { return original.onCreatePanelView(featureId); }
+                @Override public boolean onCreatePanelMenu(int featureId, android.view.Menu menu) { return original.onCreatePanelMenu(featureId, menu); }
+                @Override public boolean onPreparePanel(int featureId, android.view.View view, android.view.Menu menu) { return original.onPreparePanel(featureId, view, menu); }
+                @Override public boolean onMenuOpened(int featureId, android.view.Menu menu) { return original.onMenuOpened(featureId, menu); }
+                @Override public boolean onMenuItemSelected(int featureId, android.view.MenuItem item) { return original.onMenuItemSelected(featureId, item); }
+                @Override public void onWindowAttributesChanged(android.view.WindowManager.LayoutParams attrs) { original.onWindowAttributesChanged(attrs); }
+                @Override public void onContentChanged() { original.onContentChanged(); }
+                @Override public void onWindowFocusChanged(boolean hasFocus) { original.onWindowFocusChanged(hasFocus); }
+                @Override public void onAttachedToWindow() { original.onAttachedToWindow(); }
+                @Override public void onDetachedFromWindow() { original.onDetachedFromWindow(); }
+                @Override public void onPanelClosed(int featureId, android.view.Menu menu) { original.onPanelClosed(featureId, menu); }
+                @Override public boolean onSearchRequested() { return original.onSearchRequested(); }
+                @Override public boolean onSearchRequested(android.view.SearchEvent e) { return original.onSearchRequested(e); }
+                @Override public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback) {
+                    return original.onWindowStartingActionMode(callback);
+                }
+                @Override public android.view.ActionMode onWindowStartingActionMode(android.view.ActionMode.Callback callback, int type) {
+                    if (type == android.view.ActionMode.TYPE_FLOATING) return null;
+                    return original.onWindowStartingActionMode(callback, type);
+                }
+                @Override public void onActionModeStarted(android.view.ActionMode mode) { original.onActionModeStarted(mode); }
+                @Override public void onActionModeFinished(android.view.ActionMode mode) { original.onActionModeFinished(mode); }
+            });
+        } catch (Exception ignored) {
+            // 个别机型拦不住时忽略，标记工具栏在底部也不会被挡
+        }
+    }
+
 
     private final OkHttpClient client = new OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

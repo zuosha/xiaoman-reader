@@ -478,6 +478,7 @@ async function jumpChapter(dir) {
   if (idx < 0) { toast('已经是第一章了'); return; }
   if (idx >= R.toc.length) { toast('已经是最后一章了'); return; }
   setBarsHidden(true);
+  dismissLinkBack();
   await loadChapter(idx, 0);
 }
 
@@ -562,36 +563,9 @@ function chapterSegments(title, text) {
   const segments = [{ text: title, start: 0, kind: 'title' }];
   let offset = title.length + 1;
   for (const para of text.split('\n')) {
-    if (para.length <= 140) {
-      segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
-    } else {
-      // 长段落按句切分，保留偏移；只有最后一块是段落结尾，
-      // 中间的续块不加段后距，避免段内看起来像分了段
-      const parts = para.match(/[^。！？；…]+[。！？；…]?/g) || [para];
-      const chunks = [];
-      let buf = '';
-      let bufStart = offset;
-      let pos = 0;
-      const flush = () => {
-        if (buf) chunks.push({ text: buf, start: bufStart });
-        buf = '';
-      };
-      for (const part of parts) {
-        if (buf && buf.length + part.length > 140) flush();
-        if (!buf) bufStart = offset + pos;
-        buf += part;
-        pos += part.length;
-      }
-      flush();
-      chunks.forEach((chunk, i) => {
-        segments.push({
-          ...chunk,
-          kind: 'para',
-          first: i === 0,
-          end: i === chunks.length - 1,
-        });
-      });
-    }
+    // 整段作为一个 segment，分页时由 splitToFit 按页拆分；
+    // 以前按句切块渲染成多个 <p>，段落中间会出现假换行
+    segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
     offset += para.length + 1;
   }
   return { full, segments };
@@ -792,6 +766,13 @@ function bindMarkClicks(root) {
 function updateLinkBackBtn() {
   const btn = document.getElementById('linkBackBtn');
   if (btn) btn.hidden = !R.returnStack.length;
+}
+
+// 用户点了屏幕/翻页/跳章等其他操作后，「返回原处」按钮消失（不再保留返回位置）
+function dismissLinkBack() {
+  if (!R.returnStack.length) return;
+  R.returnStack = [];
+  updateLinkBackBtn();
 }
 
 // 点脚注标注：记住当前位置，跳到注释处，左下角出现「返回原处」
@@ -1033,6 +1014,7 @@ async function jumpToPercent(p) {
     return;
   }
   const idx = clamp(Math.floor(p * R.toc.length), 0, R.toc.length - 1);
+  dismissLinkBack();
   await loadChapter(idx, 0);
 }
 
@@ -1109,7 +1091,7 @@ function bindGestures(el) {
       const flip = dragFlip;
       const pos = dragPos;
       dragging = false; dragFlip = null; dragPos = null;
-      if (commit) setBarsHidden(true);
+      if (commit) { setBarsHidden(true); dismissLinkBack(); }
       R.flipping = true;
       animateFlip(flip, flip.progress || 0, commit ? 1 : 0, () => {
         flip.cleanup();
@@ -1119,10 +1101,11 @@ function bindGestures(el) {
       });
       return;
     }
-    if (moved) return;
+    if (moved) { dismissLinkBack(); return; }
     // 点按：左右翻页，中间开关工具栏（有选字时不处理）
     if (window.getSelection && !window.getSelection().isCollapsed) return;
     if (e.target.closest('mark.hl, a.fn-link')) return;
+    dismissLinkBack();
     const rect = el.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
     if (ratio < 0.3) turnPage(-1);
@@ -1372,7 +1355,7 @@ function openDrawer(kind) {
         `<button class="toc-item ${t.idx === current ? 'current' : ''}" data-idx="${t.idx}">${esc(t.title)}</button>`).join('')}
       </div>`;
     drawer.querySelectorAll('.toc-item').forEach((item) => {
-      item.onclick = async () => { closePanels(); await jumpTo(Number(item.dataset.idx), 0); };
+      item.onclick = async () => { closePanels(); dismissLinkBack(); await jumpTo(Number(item.dataset.idx), 0); };
     });
     const cur = drawer.querySelector('.toc-item.current');
     if (cur) setTimeout(() => cur.scrollIntoView({ block: 'center' }), 30);

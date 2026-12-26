@@ -251,6 +251,15 @@ export async function parseEpub(file) {
     const paras = htmlToParagraphs(await f.async('string'));
     if (!paras.some((p) => p.text.trim())) continue;
     const heading = paras[0] && paras[0].text.length <= 60 ? paras[0].text : '';
+    const chapterTitle = tocTitles[path] || heading || `第 ${chapters.length + 1} 章`;
+    // 正文第一段就是章节标题时去掉，避免标题出现两次（阅读器会单独渲染标题）；
+    // 标题段上的锚点保留到下一段开头，书内链接仍能跳到本章
+    if (paras.length > 1 && paras[0].text === chapterTitle) {
+      const dropped = paras.shift();
+      for (const id of Object.keys(dropped.anchors)) {
+        if (!(id in paras[0].anchors)) paras[0].anchors[id] = 0;
+      }
+    }
     // 段落偏移换算成章节文本偏移（段落以 \n 连接）
     const anchors = {};
     const rawLinks = [];
@@ -264,7 +273,7 @@ export async function parseEpub(file) {
     }
     if (!(path in pathToChapter)) pathToChapter[path] = chapters.length;
     chapters.push({
-      title: tocTitles[path] || heading || `第 ${chapters.length + 1} 章`,
+      title: chapterTitle,
       text: paras.map((p) => p.text).join('\n'),
       path,
       anchors,

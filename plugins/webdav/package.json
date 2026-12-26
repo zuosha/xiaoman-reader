@@ -1,0 +1,1 @@
+{"capacitor":{"android":{"src":"android"}},"description":"小满阅读器安卓 WebDAV 原生请求插件（OkHttp，支持 PROPFIND/MKCOL）","license":"MIT","main":"index.js","name":"xiaoman-webdav","version":"0.1.5"}

@@ -125,3 +125,4 @@ cd android && ./gradlew assembleDebug
 
 - 修复安卓听书无声：Edge 语音改走原生插件 WebSocket（带齐 Edge 请求头），系统语音兜底改走原生 TTS
 - EPUB 内图片可显示（解析时提取图片存入章节，旧书需重新导入）
+- 选字标记工具栏移到屏幕底部，并关掉安卓系统选字浮窗，不再互相遮挡

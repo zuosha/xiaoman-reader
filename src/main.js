@@ -1530,14 +1530,12 @@ function showSelToolbar(rangeInfo) {
   };
 }
 
-function positionToolbar(el, rect) {
-  const w = el.offsetWidth;
-  const h = el.offsetHeight;
-  let left = clamp(rect.left + rect.width / 2 - w / 2, 8, window.innerWidth - w - 8);
-  let top = rect.top - h - 12;
-  if (top < 8) top = rect.bottom + 12;
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
+function positionToolbar(el) {
+  // 固定在屏幕底部：安卓系统选字浮窗会贴着选区弹出，放选区旁会被它挡住
+  el.style.left = '50%';
+  el.style.transform = 'translateX(-50%)';
+  el.style.bottom = 'calc(18px + env(safe-area-inset-bottom))';
+  el.style.top = 'auto';
 }
 
 async function addHighlight(rangeInfo, note) {

@@ -41,6 +41,35 @@ import okio.ByteString;
 @CapacitorPlugin(name = "WebDav")
 public class WebDavPlugin extends Plugin {
 
+    @Override
+    public void load() {
+        // 关掉安卓系统选字浮窗（复制/分享/全选），阅读器有自己的标记工具栏
+        try {
+            getBridge().getWebView().setCustomSelectionActionModeCallback(
+                    new android.view.ActionMode.Callback() {
+                        @Override
+                        public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                            return false;
+                        }
+
+                        @Override
+                        public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                            return false;
+                        }
+
+                        @Override
+                        public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+                            return false;
+                        }
+
+                        @Override
+                        public void onDestroyActionMode(android.view.ActionMode mode) { }
+                    });
+        } catch (Exception ignored) {
+            // 个别机型不支持时忽略，工具栏在底部也不会被挡
+        }
+    }
+
     private final OkHttpClient client = new OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)

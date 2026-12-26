@@ -138,6 +138,8 @@ function fmtWords(n) {
 }
 
 const shelfBatch = { on: false, selected: new Set() };
+let shelfGroup = '';
+let shelfTab = 'shelf'; // 'shelf' | 'cloud' 底部并列页签
 
 async function renderShelf() {
   const sortMode = settings.shelfSort || 'recentRead';
@@ -147,11 +149,16 @@ async function renderShelf() {
     title: (a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN'),
     author: (a, b) => String(a.author || '').localeCompare(String(b.author || ''), 'zh-CN'),
   };
-  const books = (await DB.listBooks()).sort(sorters[sortMode] || sorters.recentRead);
-  const cont = books.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999) || books[0];
+  const allBooks = (await DB.listBooks()).sort(sorters[sortMode] || sorters.recentRead);
+  const groups = [...new Set(allBooks.map((b) => b.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  if (shelfGroup && shelfGroup !== '__none__' && !groups.includes(shelfGroup)) shelfGroup = '';
+  const books = !shelfGroup ? allBooks
+    : shelfGroup === '__none__' ? allBooks.filter((b) => !b.group)
+    : allBooks.filter((b) => b.group === shelfGroup);
+  const cont = allBooks.find((b) => b.progress && b.progress.percent > 0 && b.progress.percent < 0.999) || allBooks[0];
   const [allBm, allHl] = await Promise.all([DB.listAllBookmarks(), DB.listAllHighlights()]);
   const counts = {};
-  for (const b of books) counts[b.id] = { bm: 0, hl: 0 };
+  for (const b of allBooks) counts[b.id] = { bm: 0, hl: 0 };
   allBm.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].bm++; });
   allHl.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].hl++; });
   const contPct = cont ? ((cont.progress && cont.progress.percent) || 0) : 0;
@@ -159,18 +166,18 @@ async function renderShelf() {
     <div class="shelf">
       <div class="shelf-topbar">
         <button class="sync-pill" id="syncBtn" title="WebDAV 同步">⇅ 同步</button>
-        <button class="sync-pill" id="cloudBtn" title="查看云端书籍">☁ 云端书库</button>
         <div class="shelf-logo" aria-hidden="true">满</div>
         <button class="round-btn" id="shelfMenuBtn" title="更多" aria-label="更多">···</button>
       </div>
       <div class="shelf-head">
         <div>
           <h1>我的书架</h1>
-          <div class="shelf-count">共 ${books.length} 本书</div>
+          <div class="shelf-count">共 ${allBooks.length} 本书</div>
         </div>
         <button class="btn import-btn" id="importBtn">＋ 导入书籍</button>
       </div>
       ${syncStatusHtml()}
+      <input class="shelf-search" id="shelfSearch" type="search" placeholder="输入书名或作者，筛选书籍" />
       ${cont ? `
         <div class="continue-card" id="continueCard" data-id="${cont.id}">
           ${coverHtml(cont, 'cont-cover')}
@@ -185,34 +192,63 @@ async function renderShelf() {
             <div class="progress-bar"><i style="width:${contPct * 100}%"></i></div>
           </div>
         </div>` : ''}
-      ${books.length ? `<div class="shelf-section"><span>全部书籍</span>
+      ${allBooks.length ? `<div class="group-chips">
+          <button class="group-chip ${!shelfGroup ? 'active' : ''}" data-group="">全部</button>
+          ${groups.map((g) => `<button class="group-chip ${shelfGroup === g ? 'active' : ''}" data-group="${esc(g)}">${esc(g)}</button>`).join('')}
+          ${allBooks.some((b) => !b.group) ? `<button class="group-chip ${shelfGroup === '__none__' ? 'active' : ''}" data-group="__none__">未分组</button>` : ''}
+        </div>` : ''}
+      ${allBooks.length ? `<div class="shelf-section"><span>${shelfGroup === '__none__' ? '未分组' : shelfGroup || '全部书籍'}</span>
           <span class="shelf-tools">
             <select id="shelfSort" class="shelf-sort" title="排列方式">
               ${[['recentRead', '最近阅读'], ['recentImport', '最近导入'], ['title', '按书名'], ['author', '按作者']]
                 .map(([v, label]) => `<option value="${v}" ${sortMode === v ? 'selected' : ''}>${label}</option>`).join('')}
             </select>
+            <select id="shelfView" class="shelf-sort" title="展示方式">
+              ${[['grid', '封面网格'], ['list', '列表']]
+                .map(([v, label]) => `<option value="${v}" ${(settings.shelfView || 'grid') === v ? 'selected' : ''}>${label}</option>`).join('')}
+            </select>
             <button class="batch-toggle" id="batchToggle">${shelfBatch.on ? '完成' : '批量管理'}</button>
           </span></div>
-        <div class="book-grid">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
+        ${books.length
+          ? `<div class="book-grid ${settings.shelfView === 'list' ? 'list' : ''}">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
+          : '<div class="empty">这个分组里还没有书</div>'}`
         : `<div class="empty">书架还是空的<br/>点右上角「导入书籍」，把 txt / epub / pdf 加进来吧</div>`}
       <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
       ${shelfBatch.on ? `<div class="batch-bar">
         <span id="batchCount">已选 ${shelfBatch.selected.size} 本</span>
         <button data-batch="all">全选</button>
+        <button data-batch="group">移动到分组</button>
         <button data-batch="upload">上传云端</button>
         <button data-batch="uncloud">从云端移除</button>
         <button data-batch="dellocal">删除本地</button>
         <button data-batch="delall" class="danger">彻底删除</button>
       </div>` : ''}
-    </div>`;
+    </div>
+    ${bottomTabBarHtml('shelf')}`;
+  bindBottomTabs();
+  const searchInput = document.getElementById('shelfSearch');
+  if (searchInput) searchInput.oninput = () => {
+    const kw = searchInput.value.trim().toLowerCase();
+    document.querySelectorAll('.book-card').forEach((card) => {
+      card.style.display = !kw || card.dataset.search.includes(kw) ? '' : 'none';
+    });
+  };
   document.getElementById('importBtn').onclick = () => document.getElementById('fileInput').click();
   document.getElementById('syncBtn').onclick = (e) => handleSyncButton(e.currentTarget);
-  document.getElementById('cloudBtn').onclick = openCloudPanel;
   document.getElementById('shelfMenuBtn').onclick = openSyncPanel;
   document.getElementById('fileInput').onchange = (e) => importFiles([...e.target.files]);
   const sortSelect = document.getElementById('shelfSort');
   if (sortSelect) sortSelect.onchange = async () => {
     settings.shelfSort = sortSelect.value;
+    await saveSettings();
+    renderShelf();
+  };
+  document.querySelectorAll('.group-chip').forEach((chip) => {
+    chip.onclick = () => { shelfGroup = chip.dataset.group; renderShelf(); };
+  });
+  const viewSelect = document.getElementById('shelfView');
+  if (viewSelect) viewSelect.onchange = async () => {
+    settings.shelfView = viewSelect.value;
     await saveSettings();
     renderShelf();
   };
@@ -298,7 +334,7 @@ async function handleBatchAction(action, books) {
 function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
   const pct = Math.round(((b.progress && b.progress.percent) || 0) * 100);
   return `
-    <div class="book-card ${shelfBatch.on && shelfBatch.selected.has(b.id) ? 'batch-sel' : ''}" data-id="${b.id}">
+    <div class="book-card ${shelfBatch.on && shelfBatch.selected.has(b.id) ? 'batch-sel' : ''}" data-id="${b.id}" data-search="${esc((b.title + ' ' + (b.author || '')).toLowerCase())}">
       <div class="cover-wrap">
         ${coverHtml(b)}
         ${shelfBatch.on
@@ -330,6 +366,7 @@ function openBookMenu(book, anchor) {
   menu.className = 'popup-menu';
   menu.innerHTML = `
     <button data-act="edit">编辑书名和作者</button>
+    <button data-act="group">移动到分组${book.group ? '（当前：' + esc(book.group) + '）' : ''}</button>
     ${book.cloud
       ? '<button data-act="uncloud">从云端移除（保留本地）</button>'
       : '<button data-act="upload">上传到云端</button>'}
@@ -517,7 +554,7 @@ async function openBook(id) {
     R.pdfPage = clamp(((book.progress && book.progress.chapter) || 0) + 1, 1, R.pdfDoc.numPages);
     R.toc = await pdfToc(R.pdfDoc);
     renderReaderShell();
-    await renderPdfPage();
+    await setupPdfScroll();
   } else {
     if (book.chapterTitles && book.chapterTitles.length) {
       R.toc = book.chapterTitles.map((title, idx) => ({ idx, title }));
@@ -578,8 +615,9 @@ function renderReaderShell() {
         <button class="icon-btn" id="readerMenuBtn" title="更多" aria-label="更多">⋮</button>
       </div>
       ${isPdf
-        ? '<div class="pdf-stage" id="pdfStage"><canvas id="pdfCanvas"></canvas></div>'
+        ? '<div class="pdf-stage" id="pdfStage"><div class="pdf-pages" id="pdfPages"></div></div>'
         : '<div class="page-stage" id="stage"></div>'}
+      <div class="bookmark-ribbon" id="bookmarkRibbon" hidden></div>
       <button class="link-back" id="linkBackBtn" hidden>↩ 返回原处</button>
       <div class="reader-bar bottom">
         <div class="bottom-row chapter-row">
@@ -717,6 +755,13 @@ function updateChrome() {
     info.textContent = `${R.chapterTitle} · ${R.pageIdx + 1}/${R.pages.length} 页 · ${Math.round(currentPercent() * 100)}%`;
   }
   if (slider && document.activeElement !== slider) slider.value = Math.round(currentPercent() * 1000);
+  // 当前页有书签时，右上角显示书签缎带标识
+  const ribbon = document.getElementById('bookmarkRibbon');
+  if (ribbon) {
+    const chapter = R.book.format === 'pdf' ? R.pdfPage - 1 : R.chapterIdx;
+    ribbon.hidden = !R.bookmarks.some((b) => b.chapter === chapter
+      && (R.book.format === 'pdf' || b.page === R.pageIdx));
+  }
 }
 
 // ---------- 分页 ----------
@@ -1659,7 +1704,7 @@ async function jumpToPercent(p) {
   if (!R.book) return;
   if (R.book.format === 'pdf') {
     R.pdfPage = clamp(Math.round(p * R.pdfDoc.numPages), 1, R.pdfDoc.numPages);
-    await renderPdfPage();
+    gotoPdfPage(R.pdfPage);
     updateChrome();
     saveProgress();
     return;
@@ -1672,7 +1717,7 @@ async function jumpToPercent(p) {
 async function jumpTo(chapterIdx, pageIdx = 0, highlightStart = null) {
   if (R.book.format === 'pdf') {
     R.pdfPage = clamp(chapterIdx + 1, 1, R.pdfDoc.numPages);
-    await renderPdfPage();
+    gotoPdfPage(R.pdfPage);
     updateChrome();
     saveProgress();
     return;
@@ -1750,6 +1795,14 @@ function bindGestures(el) {
         else restorePreview();
         R.flipping = false;
       });
+      return;
+    }
+    // 下拉添加/取消书签（左右翻页模式与 PDF；上下滚动模式不触发以免冲突）
+    const dy = e.clientY - startY;
+    const dxTotal = e.clientX - startX;
+    if (dy > 80 && Math.abs(dy) > Math.abs(dxTotal) * 1.5
+        && (R.book.format === 'pdf' || settings.flipMode !== 'scroll')) {
+      addBookmark(true);
       return;
     }
     if (moved) { dismissLinkBack(); return; }
@@ -1949,21 +2002,22 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 // ---------- 书签 ----------
-async function addBookmark() {
+async function addBookmark(quick = false) {
   if (!R.book) return;
   const isPdf = R.book.format === 'pdf';
   const chapter = isPdf ? R.pdfPage - 1 : R.chapterIdx;
   const existing = R.bookmarks.find((b) => b.chapter === chapter && (isPdf || b.page === R.pageIdx));
   if (existing) {
-    if (confirm('这一页已有书签，删除它？')) {
+    if (quick || confirm('这一页已有书签，删除它？')) {
       await noteDeletion('bookmark', existing.id);
       await DB.deleteBookmark(existing.id);
       R.bookmarks = R.bookmarks.filter((b) => b.id !== existing.id);
       toast('书签已删除');
     }
+    updateChrome();
     return;
   }
-  const note = prompt('书签备注（可留空）：', '');
+  const note = quick ? '' : prompt('书签备注（可留空）：', '');
   if (note === null) return;
   const excerpt = isPdf ? `第 ${R.pdfPage} 页` : (R.pages[R.pageIdx]?.[0]?.text || R.chapterTitle).slice(0, 60);
   const b = {
@@ -1975,6 +2029,7 @@ async function addBookmark() {
   scheduleSync();
   R.bookmarks.push(b);
   toast('书签已添加');
+  updateChrome();
 }
 
 // ---------- 抽屉：目录 / 标记 ----------
@@ -2187,37 +2242,83 @@ function openSettings() {
   lh.onchange = async () => { settings.lineHeight = Number(lh.value); await repaginate(); };
 }
 
-// ---------- PDF ----------
-let pdfRenderTask = null;
-async function renderPdfPage() {
-  const canvas = document.getElementById('pdfCanvas');
+// ---------- PDF：上下连续滚动，页面懒渲染 ----------
+let pdfObserver = null;
+async function setupPdfScroll() {
   const stage = document.getElementById('pdfStage');
-  if (!canvas || !R.pdfDoc) return;
-  if (pdfRenderTask) { try { pdfRenderTask.cancel(); } catch { /* ignore */ } }
-  const page = await R.pdfDoc.getPage(R.pdfPage);
-  const baseViewport = page.getViewport({ scale: 1 });
+  const wrap = document.getElementById('pdfPages');
+  if (!stage || !wrap || !R.pdfDoc) return;
   const fitWidth = Math.min(stage.clientWidth - 20, 900);
-  // 限制画布像素总量，避免大 PDF 在安卓 WebView 里因内存闪退
-  let scale = (fitWidth / baseViewport.width) * Math.min(window.devicePixelRatio || 1, 1.5);
-  const maxPixels = 2048 * 2048;
-  const pixels = baseViewport.width * scale * baseViewport.height * scale;
-  if (pixels > maxPixels) scale *= Math.sqrt(maxPixels / pixels);
-  const viewport = page.getViewport({ scale });
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
-  canvas.style.width = `${fitWidth}px`;
-  canvas.style.height = 'auto';
-  pdfRenderTask = page.render({ canvasContext: canvas.getContext('2d'), viewport });
-  try {
-    await pdfRenderTask.promise;
-  } catch (err) {
-    if (err && err.name !== 'RenderingCancelledException') throw err;
-    return;
-  } finally {
-    pdfRenderTask = null;
-    page.cleanup();
+  wrap.innerHTML = '';
+  const first = await R.pdfDoc.getPage(1);
+  const vp1 = first.getViewport({ scale: 1 });
+  const estHeight = fitWidth * (vp1.height / vp1.width);
+  first.cleanup();
+  for (let i = 1; i <= R.pdfDoc.numPages; i++) {
+    const holder = document.createElement('div');
+    holder.className = 'pdf-page-holder';
+    holder.dataset.page = i;
+    holder.style.width = `${fitWidth}px`;
+    holder.style.height = `${estHeight}px`;
+    holder.innerHTML = `<div class="pdf-page-num">${i}</div>`;
+    wrap.appendChild(holder);
   }
-  stage.scrollTop = 0;
+  if (pdfObserver) pdfObserver.disconnect();
+  pdfObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) renderPdfHolder(entry.target, fitWidth);
+    }
+  }, { root: stage, rootMargin: '120% 0px' });
+  wrap.querySelectorAll('.pdf-page-holder').forEach((h) => pdfObserver.observe(h));
+  let scrollTimer = null;
+  stage.onscroll = () => {
+    // 以视口中心所在页为当前页，更新进度（防抖保存）
+    const mid = stage.scrollTop + stage.clientHeight / 2;
+    let page = 1;
+    for (const h of wrap.children) {
+      if (h.offsetTop <= mid) page = Number(h.dataset.page);
+      else break;
+    }
+    if (page !== R.pdfPage) {
+      R.pdfPage = page;
+      updateChrome();
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(saveProgress, 600);
+    }
+  };
+  gotoPdfPage(R.pdfPage, true);
+}
+
+async function renderPdfHolder(holder, fitWidth) {
+  if (!R.pdfDoc || holder.dataset.rendered) return;
+  holder.dataset.rendered = '1';
+  try {
+    const page = await R.pdfDoc.getPage(Number(holder.dataset.page));
+    const baseViewport = page.getViewport({ scale: 1 });
+    // 限制画布像素总量，避免大 PDF 在安卓 WebView 里因内存闪退
+    let scale = (fitWidth / baseViewport.width) * Math.min(window.devicePixelRatio || 1, 1.5);
+    const maxPixels = 2048 * 2048;
+    const pixels = baseViewport.width * scale * baseViewport.height * scale;
+    if (pixels > maxPixels) scale *= Math.sqrt(maxPixels / pixels);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${fitWidth}px`;
+    canvas.style.height = 'auto';
+    holder.style.height = 'auto';
+    holder.innerHTML = '';
+    holder.appendChild(canvas);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    page.cleanup();
+  } catch {
+    delete holder.dataset.rendered;
+  }
+}
+
+function gotoPdfPage(pageNum, instant = false) {
+  const holder = document.querySelector(`.pdf-page-holder[data-page="${pageNum}"]`);
+  if (holder) holder.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'start' });
 }
 
 async function turnPdfPage(dir) {
@@ -2225,14 +2326,14 @@ async function turnPdfPage(dir) {
   if (next === R.pdfPage) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
   setBarsHidden(true);
   R.pdfPage = next;
-  await renderPdfPage();
+  gotoPdfPage(next);
   updateChrome();
   saveProgress();
 }
 
 window.addEventListener('resize', () => {
   if (!R.book) return;
-  if (R.book.format === 'pdf') renderPdfPage();
+  if (R.book.format === 'pdf') setupPdfScroll();
   else if (settings.flipMode !== 'scroll') {
     const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
     R.pages = paginate(R.segments);
@@ -2244,38 +2345,68 @@ window.addEventListener('resize', () => {
 
 // ---------- 启动 ----------
 // ---------- 云端书库 ----------
-async function openCloudPanel() {
-  if (!requireSync()) return;
+function bottomTabBarHtml(active) {
+  return `
+    <nav class="bottom-tabs">
+      <button class="${active === 'shelf' ? 'active' : ''}" data-tab="shelf"><span class="tab-icon">▦</span>书架</button>
+      <button class="${active === 'cloud' ? 'active' : ''}" data-tab="cloud"><span class="tab-icon">☁</span>云端</button>
+    </nav>`;
+}
+
+function bindBottomTabs() {
+  document.querySelectorAll('.bottom-tabs [data-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      shelfTab = btn.dataset.tab;
+      if (shelfTab === 'cloud') renderCloudPage();
+      else renderShelf();
+    };
+  });
+}
+
+function openCloudPanel() {
+  shelfTab = 'cloud';
+  renderCloudPage();
+}
+
+// 云端页：与书架并列的独立界面（底部页签切换）
+async function renderCloudPage() {
+  if (!requireSync()) { shelfTab = 'shelf'; return; }
   closePanels();
-  const scrim = document.createElement('div');
-  scrim.className = 'scrim';
-  scrim.onclick = closePanels;
-  const panel = document.createElement('div');
-  panel.className = 'settings cloud-panel';
-  panel.innerHTML = `
-    <div class="drawer-head" style="padding:0 0 12px;border:none"><span>☁ 云端书库</span><button class="icon-btn" data-close>×</button></div>
-    <div class="cloud-list" id="cloudList"><div class="empty">正在读取云端目录…</div></div>
-    <div class="sync-actions">
-      <button class="btn ghost" id="cloudRemove">删除云端副本</button>
-      <button class="btn" id="cloudDownload">下载选中到本地</button>
-    </div>`;
-  document.body.append(scrim, panel);
-  panel.querySelector('[data-close]').onclick = closePanels;
-  const listEl = panel.querySelector('#cloudList');
+  app.innerHTML = `
+    <div class="shelf cloud-page">
+      <div class="shelf-head">
+        <div>
+          <h1>云端书库</h1>
+          <div class="shelf-count" id="cloudCount">正在读取云端目录…</div>
+        </div>
+        <button class="btn ghost" id="cloudRefresh">刷新</button>
+      </div>
+      <input class="shelf-search" id="cloudSearch" type="search" placeholder="输入书名或作者，筛选云端书籍" />
+      <div class="cloud-list page" id="cloudList"><div class="empty">正在读取云端目录…</div></div>
+      <div class="sync-actions cloud-actions">
+        <button class="btn ghost" id="cloudRemove">删除云端副本</button>
+        <button class="btn" id="cloudDownload">下载选中到本地</button>
+      </div>
+    </div>
+    ${bottomTabBarHtml('cloud')}`;
+  bindBottomTabs();
+  const listEl = document.getElementById('cloudList');
+  const countEl = document.getElementById('cloudCount');
   let catalog = [];
   let localIds = new Set();
   const renderList = () => {
+    countEl.textContent = `云端共 ${catalog.length} 本书`;
     if (!catalog.length) {
       listEl.innerHTML = '<div class="empty">云端还没有书<br/>在书架上选书「上传到云端」后会出现在这里</div>';
       return;
     }
     listEl.innerHTML = catalog.map((b) => `
-      <label class="cloud-row">
+      <label class="cloud-row" data-search="${esc((b.title + ' ' + (b.author || '')).toLowerCase())}">
         <input type="checkbox" data-cloud-id="${b.id}" ${localIds.has(b.id) ? 'disabled' : ''} />
         ${coverHtml(b, 'cloud-cover')}
         <span class="cloud-main">
           <span class="cloud-title">${esc(b.title)}</span>
-          <span class="cloud-meta">${esc(b.author || '佚名')} · ${esc((b.format || '').toUpperCase())} · ${b.totalChapters || 0} ${b.format === 'pdf' ? '页' : '章'}</span>
+          <span class="cloud-meta">${esc(b.author || '佚名')} · ${esc((b.format || '').toUpperCase())} · ${b.totalChapters || 0} ${b.format === 'pdf' ? '页' : '章'}${b.group ? ` · ${esc(b.group)}` : ''}</span>
         </span>
         <span class="${localIds.has(b.id) ? 'cloud-tag' : 'local-tag'}">${localIds.has(b.id) ? '已下载' : '仅云端'}</span>
       </label>`).join('');
@@ -2286,12 +2417,21 @@ async function openCloudPanel() {
       localIds = new Set((await DB.listBooks()).map((b) => b.id));
       renderList();
     } catch (err) {
+      countEl.textContent = '读取失败';
       listEl.innerHTML = `<div class="empty">读取云端目录失败：${esc(err.message || String(err))}</div>`;
     }
   };
-  const selectedMetas = () => [...panel.querySelectorAll('[data-cloud-id]:checked')]
+  const selectedMetas = () => [...document.querySelectorAll('[data-cloud-id]:checked')]
     .map((el) => catalog.find((b) => b.id === el.dataset.cloudId)).filter(Boolean);
-  panel.querySelector('#cloudDownload').onclick = async () => {
+  document.getElementById('cloudRefresh').onclick = refresh;
+  const cloudSearch = document.getElementById('cloudSearch');
+  cloudSearch.oninput = () => {
+    const kw = cloudSearch.value.trim().toLowerCase();
+    document.querySelectorAll('.cloud-row').forEach((row) => {
+      row.style.display = !kw || row.dataset.search.includes(kw) ? '' : 'none';
+    });
+  };
+  document.getElementById('cloudDownload').onclick = async () => {
     const metas = selectedMetas();
     if (!metas.length) { toast('先勾选要下载的书'); return; }
     try {
@@ -2300,11 +2440,10 @@ async function openCloudPanel() {
         await downloadCloudBooks(metas, progress.update);
       } finally { progress.close(); }
       toast('下载完成，已加入书架');
-      closePanels();
-      renderShelf();
+      await refresh();
     } catch (err) { toast(`下载失败：${err.message || err}`); }
   };
-  panel.querySelector('#cloudRemove').onclick = async () => {
+  document.getElementById('cloudRemove').onclick = async () => {
     const metas = selectedMetas();
     if (!metas.length) { toast('先勾选要删除的云端副本'); return; }
     if (!confirm(`删除选中的 ${metas.length} 本的云端副本？本地已下载的副本保留，变为本地书。`)) return;
@@ -2312,20 +2451,9 @@ async function openCloudPanel() {
       await removeBooksFromCloud(metas);
       toast('云端副本已删除');
       await refresh();
-      renderShelf();
     } catch (err) { toast(`操作失败：${err.message || err}`); }
   };
   refresh();
-}
-
-// ---------- WebDAV 同步面板 ----------
-function syncStatusHtml() {
-  if (!isConfigured()) return '<div class="shelf-sub sync-status">未配置同步 · 点左上角「⇅ 同步」设置 WebDAV，多端共用书架</div>';
-  const st = getSyncState();
-  const when = st.lastSyncAt ? new Date(st.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : '尚未同步';
-  return `<div class="shelf-sub sync-status">${st.lastError
-    ? `上次同步失败：${esc(st.lastError)}`
-    : `WebDAV 已配置 · 上次同步：${when}`}</div>`;
 }
 
 // 上传/下载进度弹窗

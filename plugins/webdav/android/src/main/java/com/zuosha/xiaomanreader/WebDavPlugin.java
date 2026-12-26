@@ -1,26 +1,42 @@
 package com.zuosha.xiaomanreader;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
+
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 /**
- * WebDAV 请求插件：CapacitorHttp 只支持标准 HTTP 方法，
- * PROPFIND / MKCOL 会被拒，所以安卓端用 OkHttp 自己发。
- * 只做一件事：把 JS 给的 method/url/headers/body 原样发出，
- * 返回 { status, bodyText }。账号密码只在请求头里，不落日志。
+ * 本地原生插件：
+ * 1) WebDAV 请求（CapacitorHttp 不支持 PROPFIND/MKCOL，安卓端用 OkHttp 发）；
+ * 2) Edge 在线语音合成（WebView 的 WebSocket 不能改 Origin/UA/Cookie 头，
+ *    服务端会拒，所以用 OkHttp WebSocket 带齐 Edge 的请求头）；
+ * 3) 系统 TTS 兜底（安卓 WebView 的 speechSynthesis 基本不出声）。
+ * 账号密码只在请求头里，不落日志。
  */
 @CapacitorPlugin(name = "WebDav")
 public class WebDavPlugin extends Plugin {
@@ -29,6 +45,7 @@ public class WebDavPlugin extends Plugin {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .build();
 
     @PluginMethod
@@ -74,5 +91,176 @@ public class WebDavPlugin extends Plugin {
                 call.reject("网络请求失败：" + e.getMessage());
             }
         }).start();
+    }
+
+    // ---------- Edge 在线语音 ----------
+    @PluginMethod
+    public void synthesize(PluginCall call) {
+        String url = call.getString("url");
+        String config = call.getString("config", "");
+        String ssml = call.getString("ssml", "");
+        if (url == null || url.isEmpty()) {
+            call.reject("缺少语音服务地址");
+            return;
+        }
+        String muid = UUID.randomUUID().toString().replace("-", "").toUpperCase();
+        Request request = new Request.Builder()
+                .url(url)
+                .header("Pragma", "no-cache")
+                .header("Cache-Control", "no-cache")
+                .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                        + " (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Cookie", "muid=" + muid + ";")
+                .build();
+        ByteArrayOutputStream audio = new ByteArrayOutputStream();
+        AtomicBoolean settled = new AtomicBoolean(false);
+        Handler handler = new Handler(Looper.getMainLooper());
+        final WebSocket[] socketRef = new WebSocket[1];
+        Runnable timeout = () -> {
+            if (settled.compareAndSet(false, true)) {
+                if (socketRef[0] != null) socketRef[0].close(1000, null);
+                call.reject("语音合成超时");
+            }
+        };
+        handler.postDelayed(timeout, 35000);
+        socketRef[0] = client.newWebSocket(request, new WebSocketListener() {
+            private void finish(String error) {
+                if (!settled.compareAndSet(false, true)) return;
+                handler.removeCallbacks(timeout);
+                if (socketRef[0] != null) socketRef[0].close(1000, null);
+                if (error != null) {
+                    call.reject(error);
+                } else if (audio.size() == 0) {
+                    call.reject("语音服务没有返回音频");
+                } else {
+                    JSObject result = new JSObject();
+                    result.put("audioBase64", Base64.encodeToString(audio.toByteArray(), Base64.NO_WRAP));
+                    call.resolve(result);
+                }
+            }
+
+            @Override
+            public void onOpen(WebSocket webSocket, Response response) {
+                webSocket.send(config);
+                webSocket.send(ssml);
+            }
+
+            @Override
+            public void onMessage(WebSocket webSocket, String text) {
+                if (text.contains("Path:turn.end")) finish(null);
+            }
+
+            @Override
+            public void onMessage(WebSocket webSocket, ByteString bytes) {
+                byte[] data = bytes.toByteArray();
+                if (data.length < 2) return;
+                int headerLen = ((data[0] & 0xff) << 8) | (data[1] & 0xff);
+                if (2 + headerLen > data.length) return;
+                String header = new String(data, 2, headerLen, StandardCharsets.UTF_8);
+                if (header.contains("Path:audio")) {
+                    audio.write(data, 2 + headerLen, data.length - 2 - headerLen);
+                }
+            }
+
+            @Override
+            public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                String detail = response != null ? ("HTTP " + response.code()) : String.valueOf(t.getMessage());
+                finish("连接语音服务失败：" + detail);
+            }
+
+            @Override
+            public void onClosed(WebSocket webSocket, int code, String reason) {
+                finish(audio.size() > 0 ? null : "语音服务连接已关闭（" + code + "）");
+            }
+        });
+    }
+
+    // ---------- 系统 TTS 兜底 ----------
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private PluginCall pendingSpeak;
+
+    private void initTts() {
+        if (tts != null) return;
+        tts = new TextToSpeech(getContext(), status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                int result = tts.setLanguage(Locale.CHINA);
+                ttsReady = result != TextToSpeech.LANG_MISSING_DATA
+                        && result != TextToSpeech.LANG_NOT_SUPPORTED;
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) { }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        JSObject data = new JSObject();
+                        data.put("utteranceId", utteranceId);
+                        notifyListeners("ttsDone", data);
+                    }
+
+                    @Override
+                    public void onError(String utteranceId) {
+                        JSObject data = new JSObject();
+                        data.put("utteranceId", utteranceId);
+                        notifyListeners("ttsError", data);
+                    }
+                });
+            }
+            if (pendingSpeak != null) {
+                PluginCall call = pendingSpeak;
+                pendingSpeak = null;
+                doSpeak(call);
+            }
+        });
+    }
+
+    private void doSpeak(PluginCall call) {
+        if (!ttsReady) {
+            call.reject("系统没有可用的中文语音");
+            return;
+        }
+        String text = call.getString("text", "");
+        float rate = call.getFloat("rate", 1.0f);
+        tts.setSpeechRate(rate);
+        String utteranceId = UUID.randomUUID().toString();
+        int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+        if (result == TextToSpeech.ERROR) {
+            call.reject("系统语音朗读失败");
+            return;
+        }
+        JSObject res = new JSObject();
+        res.put("utteranceId", utteranceId);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void ttsSpeak(PluginCall call) {
+        if (tts == null) {
+            pendingSpeak = call;
+            initTts();
+        } else if (!ttsReady && pendingSpeak == null) {
+            // 还在初始化中，等回调
+            pendingSpeak = call;
+        } else {
+            doSpeak(call);
+        }
+    }
+
+    @PluginMethod
+    public void ttsStop(PluginCall call) {
+        if (tts != null) tts.stop();
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
+        super.handleOnDestroy();
     }
 }

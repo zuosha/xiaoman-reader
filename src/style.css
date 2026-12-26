@@ -63,6 +63,8 @@ input, select { font: inherit; }
 a.fn-link { color: #a63d2a; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
 .link-back { position: absolute; left: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 40; padding: 9px 16px; border-radius: 999px; background: rgba(46,42,36,.88); color: #f5efe0; font-size: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
 mark.tts-cur { background: rgba(166,61,42,.20); color: inherit; border-radius: 3px; }
+.book-img-wrap { text-align: center; margin: .6em 0; }
+.book-img { max-width: 100%; max-height: 62vh; border-radius: 6px; }
 .tts-panel { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 80; background: rgba(46,42,36,.96); color: #f5efe0; border-radius: 18px; padding: 14px 16px; box-shadow: 0 10px 34px rgba(0,0,0,.35); }
 .tts-info { font-size: 13px; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; min-height: 18px; }
 .tts-controls { display: flex; align-items: center; justify-content: center; gap: 26px; margin-bottom: 10px; }

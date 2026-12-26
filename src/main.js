@@ -7,7 +7,9 @@ import {
   testConnection, syncNow, scheduleSync, autoSyncOnOpen, noteDeletion, setSyncCallbacks,
 } from './sync.js';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+const NativeBridge = registerPlugin('WebDav');
 import { App as CapApp } from '@capacitor/app';
 
 const app = document.getElementById('app');
@@ -298,7 +300,7 @@ async function importFiles(files) {
           totalChapters: parsed.chapters.length, wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
-        await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [] })));
+        await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })));
         await DB.putBook(book);
       } else {
         toast(`不支持的格式：${file.name}`);
@@ -329,7 +331,7 @@ function loadPdfjs() {
 const R = {
   book: null, toc: [], chapterIdx: 0, chapterTitle: '', fullText: '',
   pages: [], pageIdx: 0, highlights: [], bookmarks: [],
-  chapterLinks: {}, returnStack: [],
+  chapterLinks: {}, chapterImages: {}, returnStack: [],
   pdfDoc: null, pdfPage: 1, flipping: false, barsHidden: false,
 };
 let stageEl = null, basePageEl = null;
@@ -360,6 +362,7 @@ async function openBook(id) {
   R.book = book;
   R.returnStack = [];
   R.chapterLinks = {};
+  R.chapterImages = {};
   R.highlights = await DB.listHighlights(id);
   R.bookmarks = await DB.listBookmarks(id);
   book.lastReadAt = Date.now();
@@ -571,7 +574,9 @@ function chapterSegments(title, text) {
   for (const para of text.split('\n')) {
     // 整段作为一个 segment，分页时由 splitToFit 按页拆分；
     // 以前按句切块渲染成多个 <p>，段落中间会出现假换行
-    segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
+    const imgMatch = para.match(/^\[\[IMG:(.+)\]\]$/);
+    if (imgMatch) segments.push({ text: para, start: offset, kind: 'img', imgId: imgMatch[1] });
+    else segments.push({ text: para, start: offset, kind: 'para', first: true, end: true });
     offset += para.length + 1;
   }
   return { full, segments };
@@ -591,7 +596,18 @@ function cacheChapterLinks(idx, chapter) {
   }));
 }
 
+function cacheChapterImages(idx, chapter) {
+  const map = {};
+  (chapter.images || []).forEach((img) => { map[img.id] = img.data; });
+  R.chapterImages[idx] = map;
+}
+
 function segmentHtml(seg) {
+  if (seg.kind === 'img') {
+    const data = (R.chapterImages[R.chapterIdx] || {})[seg.imgId];
+    if (!data) return '';
+    return `<div class="book-img-wrap" data-start="${seg.start}"><img class="book-img" src="${data}" alt="" /></div>`;
+  }
   const end = seg.start + seg.text.length;
   const hits = R.highlights
     .filter((h) => h.chapter === R.chapterIdx && h.end > seg.start && h.start < end)
@@ -712,6 +728,19 @@ async function loadChapter(idx, page = 0, scrollToEnd = false) {
   R.chapterIdx = idx;
   R.chapterTitle = chapter.title;
   cacheChapterLinks(idx, chapter);
+  cacheChapterImages(idx, chapter);
+  // 图片先解码再分页，否则测量时图片高度为 0、分页错位
+  if (chapter.images && chapter.images.length) {
+    await Promise.race([
+      Promise.all(chapter.images.map((img) => new Promise((resolve) => {
+        const el = new Image();
+        el.onload = resolve;
+        el.onerror = resolve;
+        el.src = img.data;
+      }))),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  }
   const { full, segments } = chapterSegments(chapter.title, chapter.text);
   R.fullText = full;
   R.segments = segments;
@@ -832,7 +861,7 @@ function splitSentences(chapterIdx) {
   let m;
   while ((m = re.exec(full))) {
     const text = m[0].trim();
-    if (!text) continue;
+    if (!text || text.startsWith('[[IMG:')) continue;
     const start = m.index + m[0].indexOf(text);
     const prev = sentences[sentences.length - 1];
     // 短句合并，减少请求次数和句间停顿；单句上限约 140 字
@@ -894,6 +923,20 @@ async function ttsPlayCurrent() {
   const next = TTS.sentences[TTS.idx + 1];
   if (next && !TTS.useSystem) ttsAudioUrl(next).catch(() => {});
   if (TTS.useSystem) {
+    if (Capacitor.isNativePlatform()) {
+      // 安卓 WebView 的 speechSynthesis 基本不出声，走原生系统 TTS
+      try {
+        const { utteranceId } = await NativeBridge.ttsSpeak({
+          text: sentence.text, rate: 1 + settings.ttsRate / 100,
+        });
+        TTS.currentUtterance = utteranceId;
+      } catch (err) {
+        toast(`系统语音不可用：${err.message || err}`);
+        TTS.playing = false;
+        updateTtsPanel();
+      }
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(sentence.text);
     utterance.lang = 'zh-CN';
     utterance.rate = 1 + settings.ttsRate / 100;
@@ -928,10 +971,15 @@ async function ttsNextChapter() {
   if (TTS.playing) ttsPlayCurrent();
 }
 
+function ttsStopSystem() {
+  if (Capacitor.isNativePlatform()) NativeBridge.ttsStop().catch(() => {});
+  else if (window.speechSynthesis) speechSynthesis.cancel();
+}
+
 function ttsAdvance(dir) {
   TTS.generation++;
   if (TTS.audio) TTS.audio.pause();
-  if (TTS.useSystem) speechSynthesis.cancel();
+  if (TTS.useSystem) ttsStopSystem();
   const nextIdx = TTS.idx + dir;
   if (nextIdx < 0) { TTS.idx = 0; }
   else if (nextIdx >= TTS.sentences.length) {
@@ -947,7 +995,7 @@ function stopTts() {
   TTS.playing = false;
   TTS.generation++;
   if (TTS.audio) { TTS.audio.pause(); TTS.audio.removeAttribute('src'); }
-  if (window.speechSynthesis) speechSynthesis.cancel();
+  ttsStopSystem();
   if (TTS.sleepTimer) { clearTimeout(TTS.sleepTimer); TTS.sleepTimer = null; }
   document.getElementById('ttsPanel')?.remove();
   if (R.book && R.book.format !== 'pdf' && basePageEl) renderBasePage();
@@ -976,6 +1024,14 @@ function openTtsPanel() {
     TTS.useSystem = false;
   }
   TTS.active = true;
+  if (Capacitor.isNativePlatform() && !TTS.listenerReady) {
+    TTS.listenerReady = true;
+    const onDone = ({ utteranceId }) => {
+      if (TTS.playing && TTS.useSystem && utteranceId === TTS.currentUtterance) ttsAdvance(1);
+    };
+    NativeBridge.addListener('ttsDone', onDone);
+    NativeBridge.addListener('ttsError', onDone);
+  }
   const panel = document.createElement('div');
   panel.className = 'tts-panel';
   panel.id = 'ttsPanel';
@@ -1000,12 +1056,13 @@ function openTtsPanel() {
   panel.querySelector('#ttsPlayBtn').onclick = () => {
     TTS.playing = !TTS.playing;
     if (TTS.playing) {
-      if (TTS.useSystem && speechSynthesis.paused) speechSynthesis.resume();
-      else if (TTS.audio && TTS.audio.src && TTS.audio.paused && TTS.audio.currentTime > 0) TTS.audio.play();
+      if (TTS.useSystem && !Capacitor.isNativePlatform() && speechSynthesis.paused) speechSynthesis.resume();
+      else if (!TTS.useSystem && TTS.audio && TTS.audio.src && TTS.audio.paused && TTS.audio.currentTime > 0) TTS.audio.play();
       else ttsPlayCurrent();
     } else {
       if (TTS.audio) TTS.audio.pause();
-      if (TTS.useSystem) speechSynthesis.pause();
+      // 原生系统 TTS 没有暂停，停掉当前句，恢复时重读本句
+      if (TTS.useSystem) ttsStopSystem();
     }
     updateTtsPanel();
   };
@@ -1028,7 +1085,7 @@ function openTtsPanel() {
       panel.querySelectorAll('#ttsRateSeg button').forEach((b) => b.classList.toggle('sel', b === btn));
       TTS.cache.clear();
       await saveSettings();
-      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); if (TTS.useSystem) speechSynthesis.cancel(); ttsPlayCurrent(); }
+      if (TTS.playing) { TTS.generation++; if (TTS.audio) TTS.audio.pause(); if (TTS.useSystem) ttsStopSystem(); ttsPlayCurrent(); }
     };
   });
   panel.querySelectorAll('#ttsSleepSeg button').forEach((btn) => {
@@ -1073,6 +1130,7 @@ async function targetPosition(dir) {
   const chapter = await DB.getChapter(R.book.id, nc);
   if (!chapter) return null;
   cacheChapterLinks(nc, chapter);
+  cacheChapterImages(nc, chapter);
   const { full, segments } = chapterSegments(chapter.title, chapter.text);
   // 临时切换 chapterIdx 以便高亮按目标章渲染，paginate 后恢复
   const saved = R.chapterIdx;

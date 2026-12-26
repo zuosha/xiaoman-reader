@@ -1,5 +1,10 @@
 // Microsoft Edge 在线语音（Read Aloud 接口）客户端。
 // 协议与 Sec-MS-GEC v2 令牌算法参照开源项目 edge-tts 的实现移植。
+// 安卓端走原生插件发 WebSocket（WebView 改不了 Origin/UA/Cookie 头，会被服务端拒），
+// 网页/桌面端直接用浏览器 WebSocket。
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+const NativeBridge = registerPlugin('WebDav');
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const CHROMIUM_FULL_VERSION = '143.0.3650.75';
 const WIN_EPOCH = 11644473600;
@@ -186,13 +191,40 @@ function dateToString() {
 
 const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+function buildRequest(text, voice, ratePercent) {
+  const connectionId = crypto.randomUUID().replace(/-/g, '');
+  const url = 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1' +
+    `?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&ConnectionId=${connectionId}` +
+    `&Sec-MS-GEC=${generateSecMsGec()}&Sec-MS-GEC-Version=2-${CHROMIUM_FULL_VERSION}`;
+  const config =
+    `X-Timestamp:${dateToString()}\r\n` +
+    'Content-Type:application/json; charset=utf-8\r\n' +
+    'Path:speech.config\r\n\r\n' +
+    '{"context":{"synthesis":{"audio":{"metadataoptions":{' +
+    '"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},' +
+    '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n';
+  const rate = `${ratePercent >= 0 ? '+' : ''}${ratePercent}%`;
+  const ssmlBody = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>" +
+    `<voice name='${voice}'><prosody pitch='+0Hz' rate='${rate}' volume='+0%'>${escapeXml(text)}</prosody></voice></speak>`;
+  const ssml =
+    `X-RequestId:${crypto.randomUUID().replace(/-/g, '')}\r\n` +
+    'Content-Type:application/ssml+xml\r\n' +
+    `X-Timestamp:${dateToString()}Z\r\n` +
+    `Path:ssml\r\n\r\n${ssmlBody}`;
+  return { url, config, ssml };
+}
+
 // 合成一段文本，返回 mp3 Blob。ratePercent 如 0 / 20 / -20
-export function synthesizeEdge(text, { voice = 'zh-CN-XiaoxiaoNeural', ratePercent = 0, timeoutMs = 30000 } = {}) {
+export async function synthesizeEdge(text, { voice = 'zh-CN-XiaoxiaoNeural', ratePercent = 0, timeoutMs = 30000 } = {}) {
+  const { url, config, ssml } = buildRequest(text, voice, ratePercent);
+  if (Capacitor.isNativePlatform()) {
+    const { audioBase64 } = await NativeBridge.synthesize({ url, config, ssml });
+    const binary = atob(audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: 'audio/mpeg' });
+  }
   return new Promise((resolve, reject) => {
-    const connectionId = crypto.randomUUID().replace(/-/g, '');
-    const url = 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1' +
-      `?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&ConnectionId=${connectionId}` +
-      `&Sec-MS-GEC=${generateSecMsGec()}&Sec-MS-GEC-Version=2-${CHROMIUM_FULL_VERSION}`;
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     const chunks = [];
@@ -206,25 +238,7 @@ export function synthesizeEdge(text, { voice = 'zh-CN-XiaoxiaoNeural', ratePerce
       if (err) reject(err);
       else resolve(blob);
     };
-    ws.onopen = () => {
-      ws.send(
-        `X-Timestamp:${dateToString()}\r\n` +
-        'Content-Type:application/json; charset=utf-8\r\n' +
-        'Path:speech.config\r\n\r\n' +
-        '{"context":{"synthesis":{"audio":{"metadataoptions":{' +
-        '"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},' +
-        '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n'
-      );
-      const rate = `${ratePercent >= 0 ? '+' : ''}${ratePercent}%`;
-      const ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>" +
-        `<voice name='${voice}'><prosody pitch='+0Hz' rate='${rate}' volume='+0%'>${escapeXml(text)}</prosody></voice></speak>`;
-      ws.send(
-        `X-RequestId:${crypto.randomUUID().replace(/-/g, '')}\r\n` +
-        'Content-Type:application/ssml+xml\r\n' +
-        `X-Timestamp:${dateToString()}Z\r\n` +
-        `Path:ssml\r\n\r\n${ssml}`
-      );
-    };
+    ws.onopen = () => { ws.send(config); ws.send(ssml); };
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
         if (event.data.includes('Path:turn.end')) {

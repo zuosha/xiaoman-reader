@@ -150,11 +150,17 @@ function extractBlock(el) {
 function htmlToParagraphs(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script,style,nav').forEach((n) => n.remove());
-  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside');
+  const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside,figure');
   const paras = [];
   blocks.forEach((el) => {
-    // 只取叶子块，避免 div 套 p 重复
+    // 只取叶子块，避免 div 套 p 重复；figure 直接含 img+figcaption 时整块处理
     if (el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote')) return;
+    if (el.tagName === 'FIGURE' && el.querySelector('div')) return;
+    // 图片单独成段，用标记占位，组装章节时换成图片 id
+    el.querySelectorAll('img,image').forEach((img) => {
+      const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
+      if (src) paras.push({ text: `[[IMG:${src}]]`, links: [], anchors: {}, imageSrc: src });
+    });
     const p = extractBlock(el);
     if (p.text) paras.push(p);
   });
@@ -248,8 +254,44 @@ export async function parseEpub(file) {
     const path = resolvePath(opfDir, item.href);
     const f = zip.file(path);
     if (!f) continue;
-    const paras = htmlToParagraphs(await f.async('string'));
+    let paras = htmlToParagraphs(await f.async('string'));
     if (!paras.some((p) => p.text.trim())) continue;
+    // 图片：从 zip 取出转 data URL 存进章节，正文里留 [[IMG:id]] 标记段
+    const chapterDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    const images = [];
+    const imageIds = {};
+    const resolvedParas = [];
+    for (const p of paras) {
+      if (!p.imageSrc) { resolvedParas.push(p); continue; }
+      const src = p.imageSrc;
+      let dataUrl = null;
+      if (src.startsWith('data:')) {
+        dataUrl = src;
+      } else if (!/^https?:/i.test(src)) {
+        const imgPath = resolvePath(chapterDir, src);
+        if (imageIds[imgPath]) {
+          resolvedParas.push({ ...p, text: `[[IMG:${imageIds[imgPath]}]]` });
+          continue;
+        }
+        const imgFile = zip.file(imgPath);
+        if (imgFile) {
+          const base64 = await imgFile.async('base64');
+          if (base64.length < 8 * 1024 * 1024) {
+            const ext = imgPath.split('.').pop().toLowerCase();
+            const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'image/jpeg';
+            dataUrl = `data:${mime};base64,${base64}`;
+            imageIds[imgPath] = `img${images.length}`;
+          }
+        }
+      }
+      if (dataUrl) {
+        const id = src.startsWith('data:') ? `img${images.length}` : imageIds[resolvePath(chapterDir, src)];
+        images.push({ id, data: dataUrl });
+        resolvedParas.push({ ...p, text: `[[IMG:${id}]]` });
+      }
+      // 取不到的图片段直接丢弃，不留标记
+    }
+    paras = resolvedParas;
     const heading = paras[0] && paras[0].text.length <= 60 ? paras[0].text : '';
     const chapterTitle = tocTitles[path] || heading || `第 ${chapters.length + 1} 章`;
     // 正文第一段就是章节标题时去掉，避免标题出现两次（阅读器会单独渲染标题）；
@@ -275,6 +317,7 @@ export async function parseEpub(file) {
     chapters.push({
       title: chapterTitle,
       text: paras.map((p) => p.text).join('\n'),
+      ...(images.length ? { images } : {}),
       path,
       anchors,
       rawLinks,

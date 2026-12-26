@@ -151,7 +151,7 @@ async function uploadBookContent(book, remoteBooks) {
     if (!chapters.length) return;
     body = JSON.stringify({
       version: 1, bookId: book.id,
-      chapters: chapters.map((c) => ({ idx: c.idx, title: c.title, text: c.text, links: c.links || [] })),
+      chapters: chapters.map((c) => ({ idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })),
     });
   }
   const res = await dav('PUT', bookContentPath(book), body, 'text/plain; charset=utf-8');
@@ -171,7 +171,7 @@ async function downloadMissingContent(book) {
     if (res.status === 200 && res.bodyText) {
       const data = JSON.parse(res.bodyText);
       await DB.putChapters((data.chapters || []).map((c) => ({
-        id: `${book.id}:${c.idx}`, bookId: book.id, idx: c.idx, title: c.title, text: c.text, links: c.links || [],
+        id: `${book.id}:${c.idx}`, bookId: book.id, idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [],
       })));
     }
   }

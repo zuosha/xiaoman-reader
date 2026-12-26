@@ -90,16 +90,20 @@ export const DB = {
     });
   },
   async putChapters(chapters) {
-    // 单事务批量写入，导入大书不再逐章开事务
+    // 分批事务写入并让出主线程：大书（图片多）一次写完会卡死/闪退
     const db = await openDB();
-    await new Promise((resolve, reject) => {
-      const t = db.transaction('chapters', 'readwrite');
-      const store = t.objectStore('chapters');
-      for (const c of chapters) store.put(c);
-      t.oncomplete = resolve;
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error);
-    });
+    for (let i = 0; i < chapters.length; i += 16) {
+      const chunk = chapters.slice(i, i + 16);
+      await new Promise((resolve, reject) => {
+        const t = db.transaction('chapters', 'readwrite');
+        const store = t.objectStore('chapters');
+        for (const c of chunk) store.put(c);
+        t.oncomplete = resolve;
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error);
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    }
   },
   listChapters: async (bookId) => {
     const list = await getAllByBook('chapters', bookId);

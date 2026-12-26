@@ -278,3 +278,38 @@ mark.hl[data-style="wavy"] { background: transparent; text-decoration: underline
 /* type=text + 遮罩，避免安卓安全键盘；长按可粘贴 */
 .masked-input { -webkit-text-security: disc; }
 .pass-toggle { flex-shrink: 0; padding: 10px 14px; font-size: 14px; }
+
+/* ---------- v0.1.24 批量修复 ---------- */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, select { -webkit-user-select: text; user-select: text; }
+.shelf-topbar { justify-content: space-between; }
+.shelf-top-actions { display: inline-flex; align-items: center; gap: 10px; }
+.shelf-top-actions .sync-pill { height: 44px; padding: 0 18px; font-size: 15px; }
+.shelf-top-actions .import-btn { padding: 11px 20px; font-size: 15px; }
+.shelf-top-actions .round-btn { width: 44px; height: 44px; }
+.sub-heading { font-weight: 700; font-size: 1.08em; margin: 1.1em 0 .7em; text-indent: 0; line-height: 1.5; }
+mark.custom-sel { background: rgba(166,61,42,.28); color: inherit; border-radius: 2px; }
+.sel-handle { position: fixed; z-index: 125; width: 22px; height: 22px; border-radius: 50%; background: #a63d2a; border: 3px solid #fdfbf5; box-shadow: 0 2px 8px rgba(0,0,0,.3); touch-action: none; cursor: grab; }
+.app-dialog { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 160; width: min(420px, 90vw); background: #fdfbf5; color: #2b2620; border-radius: 18px; padding: 20px; box-shadow: 0 16px 48px rgba(0,0,0,.32); }
+.dialog-scrim { z-index: 155; }
+.app-dialog-title { font-weight: 700; font-size: 17px; margin-bottom: 14px; }
+.app-dialog-msg { font-size: 15px; line-height: 1.7; margin-bottom: 18px; }
+.app-dialog-input { width: 100%; margin-bottom: 16px; }
+.app-dialog-actions { display: flex; gap: 10px; }
+.app-dialog-actions .btn { flex: 1; }
+.group-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; margin-bottom: 16px; }
+.group-pick { text-align: left; padding: 12px 14px; border-radius: 12px; background: #f0e9da; font-size: 15px; }
+.group-pick.sel { background: #a63d2a; color: #fff7ea; }
+.group-add-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: #f0e9da; font-size: 15px; }
+.group-add-row input { width: 20px; height: 20px; accent-color: #a63d2a; }
+.group-add-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-add-row small { color: #8a7f6d; }
+.group-add-bar { display: flex; gap: 10px; margin-bottom: 16px; }
+.group-add-bar .btn { flex: 1; }
+.cloud-state { flex: none; font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
+.cloud-state.in-shelf { background: #dcebe2; color: #2e6b4f; }
+.cloud-state.only-cloud { background: #efe6d0; color: #8a6d3b; }
+.cloud-list { position: static; }
+.pdf-stage { background: #f7f5ef; padding: calc(14px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)); }
+.pdf-pages { gap: 18px; }
+.pdf-page-holder { background: #fff; border-radius: 4px; box-shadow: 0 6px 24px rgba(60,50,35,.22), 0 1px 4px rgba(60,50,35,.14); overflow: hidden; }

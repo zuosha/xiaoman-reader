@@ -152,18 +152,30 @@ function htmlToParagraphs(html) {
   doc.querySelectorAll('script,style,nav').forEach((n) => n.remove());
   const blocks = doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,div,aside,figure');
   const paras = [];
+  const seenImgs = new Set();
+  const pushImg = (img) => {
+    if (seenImgs.has(img)) return;
+    seenImgs.add(img);
+    const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
+    if (src) paras.push({ text: `[[IMG:${src}]]`, links: [], anchors: {}, imageSrc: src });
+  };
   blocks.forEach((el) => {
-    // 只取叶子块，避免 div 套 p 重复；figure 直接含 img+figcaption 时整块处理
-    if (el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote')) return;
-    if (el.tagName === 'FIGURE' && el.querySelector('div')) return;
-    // 图片单独成段，用标记占位，组装章节时换成图片 id
-    el.querySelectorAll('img,image').forEach((img) => {
-      const src = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
-      if (src) paras.push({ text: `[[IMG:${src}]]`, links: [], anchors: {}, imageSrc: src });
-    });
+    const hasInnerBlock = el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote');
+    if (hasInnerBlock) {
+      // 容器块（figure/div 包着图片+图注等）：图片不能丢，文字交给内层块
+      el.querySelectorAll('img,image').forEach(pushImg);
+      return;
+    }
+    el.querySelectorAll('img,image').forEach(pushImg);
     const p = extractBlock(el);
-    if (p.text) paras.push(p);
+    if (p.text) {
+      // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记
+      if (/^H[2-6]$/.test(el.tagName)) p.text = `[[H]]${p.text}`;
+      paras.push(p);
+    }
   });
+  // 兜底：不在任何块里的图片（如 body 直接放 img/svg）
+  doc.querySelectorAll('img,image').forEach(pushImg);
   if (!paras.length) {
     const t = (doc.body ? doc.body.textContent : '').replace(/[ \t]+/g, ' ').trim();
     if (t) {
@@ -174,7 +186,23 @@ function htmlToParagraphs(html) {
   return paras;
 }
 
-export async function parseEpub(file) {
+async function shrinkImageDataUrl(dataUrl) {
+  // 大图缩到最宽 1400px 再存：20MB epub 多为图片，缩小后导入/同步都不易爆内存
+  try {
+    if (dataUrl.length < 600 * 1024 || typeof createImageBitmap !== 'function') return dataUrl;
+    const blob = await (await fetch(dataUrl)).blob();
+    const bmp = await createImageBitmap(blob);
+    const scale = Math.min(1, 1400 / bmp.width);
+    if (scale >= 1 && dataUrl.length < 2 * 1024 * 1024) return dataUrl;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } catch { return dataUrl; }
+}
+
+export async function parseEpub(file, onProgress) {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) throw new Error('不是有效的 EPUB 文件');
@@ -250,7 +278,11 @@ export async function parseEpub(file) {
     .filter((m) => m && /html|xml/.test(m.mediaType));
   const chapters = [];
   const pathToChapter = {};
+  let spineDone = 0;
   for (const item of spine) {
+    spineDone++;
+    if (onProgress) onProgress(spineDone, spine.length);
+    if (spineDone % 4 === 0) await new Promise((r) => setTimeout(r, 0)); // 大 epub 解析让出主线程，防卡死闪退
     const path = resolvePath(opfDir, item.href);
     const f = zip.file(path);
     if (!f) continue;
@@ -279,7 +311,7 @@ export async function parseEpub(file) {
           if (base64.length < 8 * 1024 * 1024) {
             const ext = imgPath.split('.').pop().toLowerCase();
             const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'image/jpeg';
-            dataUrl = `data:${mime};base64,${base64}`;
+            dataUrl = await shrinkImageDataUrl(`data:${mime};base64,${base64}`);
             imageIds[imgPath] = `img${images.length}`;
           }
         }

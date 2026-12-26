@@ -3009,6 +3009,13 @@ document.addEventListener('visibilitychange', () => {
 (async () => {
   const saved = await DB.getSettings();
   if (saved) settings = { ...settings, ...saved };
+  // v0.1.24：按用户要求默认平移+黑体，已装用户一次性切换（之后可自行改回）
+  if (!(await DB.getKV('defaultsV24'))) {
+    settings.flipMode = 'smooth';
+    settings.font = 'sans';
+    await DB.putKV('defaultsV24', true);
+    await DB.putSettings(settings);
+  }
   await loadCustomFont();
   customBgData = (await DB.getKV('customBg')) || '';
   if (settings.font === 'custom' && !customFontName) settings.font = 'serif';

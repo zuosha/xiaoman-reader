@@ -1,14 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#f5efe0"/>
-  <path d="M256 128c-36-28-84-40-136-40v296c52 0 100 12 136 40 36-28 84-40 136-40V88c-52 0-100 12-136 40z" fill="#fffdf6" stroke="#8a6d3b" stroke-width="14" stroke-linejoin="round"/>
-  <path d="M256 128v296" stroke="#8a6d3b" stroke-width="10"/>
-  <g stroke="#c9b48a" stroke-width="12" stroke-linecap="round">
-    <path d="M152 152c28-2 52 3 72 14"/>
-    <path d="M152 204c28-2 52 3 72 14"/>
-    <path d="M152 256c28-2 52 3 72 14"/>
-    <path d="M288 166c20-11 44-16 72-14"/>
-    <path d="M288 218c20-11 44-16 72-14"/>
-    <path d="M288 270c20-11 44-16 72-14"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#f5efe0"/>
+  <circle cx="512" cy="280" r="100" fill="#a63d2a"/>
+  <polygon points="512,520 300,450 300,760 512,830" fill="#fdfbf5" stroke="#33302a" stroke-width="14" stroke-linejoin="round"/>
+  <polygon points="512,520 724,450 724,760 512,830" fill="#fdfbf5" stroke="#33302a" stroke-width="14" stroke-linejoin="round"/>
+  <line x1="512" y1="520" x2="512" y2="830" stroke="#33302a" stroke-width="12"/>
+  <g stroke="#8a7d68" stroke-width="12" stroke-linecap="round">
+    <line x1="345" y1="530" x2="470" y2="565"/>
+    <line x1="345" y1="600" x2="470" y2="635"/>
+    <line x1="345" y1="670" x2="470" y2="705"/>
+    <line x1="554" y1="565" x2="679" y2="530"/>
+    <line x1="554" y1="635" x2="679" y2="600"/>
+    <line x1="554" y1="705" x2="679" y2="670"/>
   </g>
-  <path d="M340 88v92l-26-20-26 20V88z" fill="#b5502a"/>
 </svg>

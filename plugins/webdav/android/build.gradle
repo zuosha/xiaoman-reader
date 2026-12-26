@@ -40,3 +40,50 @@ dependencies {
     implementation project(':capacitor-android')
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
 }
+
+// 构建时用 AWT 绘制启动图标 PNG（仓库只存文本，避免二进制推送限制）
+def iconResDir = layout.buildDirectory.dir('generated/res/launcherIcons')
+android.sourceSets.main.res.srcDir(iconResDir)
+tasks.register('generateLauncherIcons') {
+    def outDir = iconResDir.get().asFile
+    outputs.dir(outDir)
+    doLast {
+        System.setProperty('java.awt.headless', 'true')
+        def sizes = [mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192]
+        sizes.each { name, sz ->
+            def dir = new File(outDir, "mipmap-${name}")
+            dir.mkdirs()
+            ['ic_launcher_xiaoman.png', 'ic_launcher_xiaoman_round.png'].each { fname ->
+                def img = new java.awt.image.BufferedImage(sz, sz, java.awt.image.BufferedImage.TYPE_INT_RGB)
+                def g = img.createGraphics()
+                g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+                double k = sz / 1024.0
+                g.color = new java.awt.Color(245, 239, 224)
+                g.fillRect(0, 0, sz, sz)
+                g.color = new java.awt.Color(166, 61, 42)
+                g.fillOval((int)(412*k), (int)(180*k), (int)(200*k), (int)(200*k))
+                def left = new java.awt.Polygon(
+                    [(int)(512*k), (int)(300*k), (int)(300*k), (int)(512*k)] as int[],
+                    [(int)(520*k), (int)(450*k), (int)(760*k), (int)(830*k)] as int[], 4)
+                def right = new java.awt.Polygon(
+                    [(int)(512*k), (int)(724*k), (int)(724*k), (int)(512*k)] as int[],
+                    [(int)(520*k), (int)(450*k), (int)(760*k), (int)(830*k)] as int[], 4)
+                g.color = new java.awt.Color(253, 251, 245)
+                g.fillPolygon(left); g.fillPolygon(right)
+                g.color = new java.awt.Color(51, 48, 42)
+                g.stroke = new java.awt.BasicStroke((float)Math.max(1.5, 14*k))
+                g.drawPolygon(left); g.drawPolygon(right)
+                g.drawLine((int)(512*k), (int)(520*k), (int)(512*k), (int)(830*k))
+                g.color = new java.awt.Color(138, 125, 104)
+                g.stroke = new java.awt.BasicStroke((float)Math.max(1.2, 12*k), java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+                [530, 600, 670].each { y ->
+                    g.drawLine((int)(345*k), (int)(y*k), (int)(470*k), (int)((y+35)*k))
+                    g.drawLine((int)(554*k), (int)((y+35)*k), (int)(679*k), (int)(y*k))
+                }
+                g.dispose()
+                javax.imageio.ImageIO.write(img, 'png', new File(dir, fname))
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn('generateLauncherIcons') }

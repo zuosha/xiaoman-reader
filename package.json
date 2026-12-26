@@ -1,6 +1,6 @@
 {
   "name": "xiaoman-reader",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
   "type": "module",
   "description": "小满阅读器：支持 txt / epub / pdf 的本地电子书阅读器",

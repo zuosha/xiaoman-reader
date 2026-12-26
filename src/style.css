@@ -181,3 +181,8 @@ mark.hl[data-style="wavy"] { background: transparent; text-decoration: underline
 .font-import { flex: 1; }
 .font-import-btn { padding: 8px 16px; font-size: 14px; }
 .font-tip { font-size: 12px; opacity: .65; line-height: 1.6; margin-top: 8px; }
+
+/* ---------- v0.1.3 同步密码框可粘贴 ---------- */
+/* type=text + 遮罩，避免安卓安全键盘；长按可粘贴 */
+.masked-input { -webkit-text-security: disc; }
+.pass-toggle { flex-shrink: 0; padding: 10px 14px; font-size: 14px; }

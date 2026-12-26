@@ -1451,9 +1451,9 @@ function openSyncPanel() {
   panel.innerHTML = `
     <div class="drawer-head" style="padding:0 0 12px;border:none"><span>WebDAV 多端同步</span><button class="icon-btn" data-close>×</button></div>
     <p class="sync-tip">书籍、进度、书签、划线和阅读设置会同步到你自己的网盘（坚果云等支持 WebDAV 的服务），不经过任何第三方服务器。密码只存在本机。</p>
-    <div class="set-row"><label>服务器</label><input class="sync-input" id="davUrl" type="url" value="${esc(cfg.url || '')}" placeholder="https://dav.jianguoyun.com/dav/" /></div>
-    <div class="set-row"><label>账号</label><input class="sync-input" id="davUser" type="text" autocomplete="username" value="${esc(cfg.username || '')}" placeholder="网盘账号（邮箱）" /></div>
-    <div class="set-row"><label>应用密码</label><input class="sync-input" id="davPass" type="password" autocomplete="current-password" value="${esc(cfg.password || '')}" placeholder="在网盘里生成的应用密码" /></div>
+    <div class="set-row"><label>服务器</label><input class="sync-input" id="davUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(cfg.url || '')}" placeholder="https://dav.jianguoyun.com/dav/" /></div>
+    <div class="set-row"><label>账号</label><input class="sync-input" id="davUser" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(cfg.username || '')}" placeholder="网盘账号（邮箱）" /></div>
+    <div class="set-row"><label>应用密码</label><input class="sync-input masked-input" id="davPass" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(cfg.password || '')}" placeholder="在网盘里生成的应用密码（可长按粘贴）" /><button class="btn ghost pass-toggle" id="davPassToggle" type="button">显示</button></div>
     <div class="set-row"><label>自动同步</label>
       <label class="sync-check"><input type="checkbox" id="davAuto" ${cfg.autoSync !== false ? 'checked' : ''} /> 打开应用/书籍时拉取，进度变化后自动推送</label></div>
     <div class="sync-status-line" id="davStatus">${st.lastError
@@ -1466,6 +1466,14 @@ function openSyncPanel() {
     <p class="sync-tip">坚果云用法：网页版登录后到「账户信息 → 安全选项」添加第三方应用授权，生成应用密码填到上面。纯网页版可能被服务器跨域限制拦截，安卓/Windows 版不受影响。</p>`;
   document.body.append(scrim, panel);
   panel.querySelector('[data-close]').onclick = closePanels;
+  // 密码框用 type=text + CSS 遮罩，避免安卓安全键盘弹出导致无法粘贴；按钮切换显示/隐藏
+  const passInput = panel.querySelector('#davPass');
+  const passToggle = panel.querySelector('#davPassToggle');
+  passToggle.onclick = () => {
+    const masked = passInput.classList.toggle('masked-input');
+    passToggle.textContent = masked ? '显示' : '隐藏';
+    passInput.focus();
+  };
   const readForm = () => ({
     url: panel.querySelector('#davUrl').value,
     username: panel.querySelector('#davUser').value.trim(),

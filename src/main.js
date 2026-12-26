@@ -432,6 +432,7 @@ async function jumpChapter(dir) {
   const idx = R.chapterIdx + dir;
   if (idx < 0) { toast('已经是第一章了'); return; }
   if (idx >= R.toc.length) { toast('已经是最后一章了'); return; }
+  setBarsHidden(true);
   await loadChapter(idx, 0);
 }
 
@@ -489,6 +490,11 @@ async function saveProgress() {
   R.book.updatedAt = Date.now();
   await DB.putBook(R.book);
   scheduleSync();
+}
+
+function setBarsHidden(hidden) {
+  R.barsHidden = hidden;
+  document.getElementById('reader')?.classList.toggle('hide-bars', hidden);
 }
 
 function updateChrome() {
@@ -579,8 +585,17 @@ function pageHtml(segments) {
 
 function paginate(segments) {
   if (!stageEl) return [segments];
-  const width = Math.min(stageEl.clientWidth - 44, 760);
-  const height = stageEl.clientHeight - 36;
+  // 按 .page 的实际内边距（含安全区）算可用宽高，正文铺满全屏
+  const probe = document.createElement('div');
+  probe.className = 'page';
+  probe.style.cssText = 'position:absolute;visibility:hidden;';
+  stageEl.appendChild(probe);
+  const pcs = getComputedStyle(probe);
+  const padX = parseFloat(pcs.paddingLeft) + parseFloat(pcs.paddingRight);
+  const padY = parseFloat(pcs.paddingTop) + parseFloat(pcs.paddingBottom);
+  probe.remove();
+  const width = Math.min(stageEl.clientWidth - padX, 760);
+  const height = stageEl.clientHeight - padY;
   const measure = document.createElement('div');
   measure.className = 'page-inner';
   measure.style.cssText = `position:absolute;visibility:hidden;width:${width}px;height:${height}px;overflow:hidden;`;
@@ -878,6 +893,7 @@ async function turnPage(dir) {
   if (R.book.format === 'pdf') return turnPdfPage(dir);
   const pos = await targetPosition(dir);
   if (!pos) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
+  setBarsHidden(true);
   if (settings.flipMode === 'scroll') {
     await loadChapter(pos.chapterIdx, 0, pos.scrollToEnd);
     return;
@@ -972,6 +988,7 @@ function bindGestures(el) {
       const flip = dragFlip;
       const pos = dragPos;
       dragging = false; dragFlip = null; dragPos = null;
+      if (commit) setBarsHidden(true);
       R.flipping = true;
       animateFlip(flip, flip.progress || 0, commit ? 1 : 0, () => {
         flip.cleanup();
@@ -989,10 +1006,7 @@ function bindGestures(el) {
     const ratio = (e.clientX - rect.left) / rect.width;
     if (ratio < 0.3) turnPage(-1);
     else if (ratio > 0.7) turnPage(1);
-    else {
-      R.barsHidden = !R.barsHidden;
-      document.getElementById('reader')?.classList.toggle('hide-bars', R.barsHidden);
-    }
+    else setBarsHidden(!R.barsHidden);
   };
   el.addEventListener('pointerup', endPointer);
   el.addEventListener('pointercancel', () => {
@@ -1430,6 +1444,7 @@ async function renderPdfPage() {
 async function turnPdfPage(dir) {
   const next = clamp(R.pdfPage + dir, 1, R.pdfDoc.numPages);
   if (next === R.pdfPage) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
+  setBarsHidden(true);
   R.pdfPage = next;
   await renderPdfPage();
   updateChrome();

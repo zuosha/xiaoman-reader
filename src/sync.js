@@ -1,8 +1,11 @@
 // WebDAV 多端同步：传输层按端选择，数据只存在用户自己的网盘里。
 // - Windows（Electron）：走主进程 IPC 发请求，绕过 CORS
-// - 安卓（Capacitor）：用 CapacitorHttp 原生请求，绕过 CORS
+// - 安卓（Capacitor）：用自带原生插件（OkHttp）发请求，绕过 CORS；
+//   CapacitorHttp 不支持 PROPFIND/MKCOL 这类 WebDAV 方法，不能用
 // - 纯网页：fetch，服务器不支持跨域时会在界面上如实报错
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+const WebDavNative = registerPlugin('WebDav');
 import { DB } from './db.js';
 import {
   REMOTE_DIR, emptyLibrary, serializeLibrary, parseLibrary, mergeLibraries,
@@ -57,10 +60,8 @@ async function transport({ method, url, headers, body }) {
     return bridge.webdavRequest({ method, url, headers, body });
   }
   if (Capacitor.isNativePlatform()) {
-    const res = await CapacitorHttp.request({
-      method, url, headers, data: body, responseType: 'text',
-    });
-    return { status: res.status, bodyText: typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '') };
+    const res = await WebDavNative.request({ method, url, headers, body: body ?? '' });
+    return { status: res.status, bodyText: res.bodyText ?? '' };
   }
   let res;
   try {

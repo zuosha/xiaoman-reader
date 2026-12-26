@@ -35,6 +35,20 @@ input, select { font: inherit; }
 .reader[data-theme="white"] { --bg: #ffffff; --fg: #222222; --bar: #f2f2f2; }
 .reader[data-theme="sepia"] { --bg: #e9d8b8; --fg: #4a3a22; --bar: #dfcba2; }
 .reader[data-theme="dark"] { --bg: #1a1c1e; --fg: #c9cdd1; --bar: #232628; }
+.reader[data-theme="green"] { --bg: #e3f0e2; --fg: #2e3d2c; --bar: #d4e6d2; }
+.reader[data-theme="blue"] { --bg: #e2ecf7; --fg: #2c3a4a; --bar: #d2e0f0; }
+.reader.eye-care .page { filter: sepia(.35) hue-rotate(25deg); }
+.brightness-dim { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 35; }
+.page-footer { position: absolute; left: 0; right: 0; bottom: calc(6px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between; padding: 0 18px; font-size: 13px; color: var(--fg); opacity: .55; pointer-events: none; z-index: 20; }
+.pill-btn { font-size: 14px; font-weight: 600; color: #6d6152; background: rgba(127,127,127,.14); border-radius: 999px; padding: 8px 16px; }
+.pill-btn.sel { background: #a63d2a; color: #fff7ea; }
+.pill-btn.font-step { min-width: 72px; font-size: 16px; }
+.font-current { font-size: 14px; color: #8a7d68; }
+.reader.has-custom-bg .page { background: transparent; }
+.reader.has-custom-bg .reader-bar { background: transparent; }
+.pin-tag { color: #a63d2a; font-weight: 700; }
+.bm-icon { width: 20px; height: 20px; vertical-align: -4px; }
+.book-tags .bm-icon { width: 13px; height: 13px; vertical-align: -2px; }
 .reader { background: var(--bg); color: var(--fg); }
 /* 上下菜单浮在正文上，不占排版空间；翻页时自动隐藏 */
 .reader-bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 4px; padding: 8px 10px; }
@@ -57,7 +71,7 @@ input, select { font: inherit; }
 .page.scroll-mode { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .page.scroll-mode .page-inner { height: auto; overflow: visible; padding-bottom: 40px; }
 .chapter-title { font-size: 1.35em; font-weight: 700; margin-bottom: 1em; line-height: 1.4; }
-.page p { text-indent: 2em; margin-bottom: .7em; text-align: justify; word-break: break-word; }
+.page p { text-indent: 2em; margin-bottom: var(--para-gap, .7em); text-align: justify; word-break: break-word; }
 .page p.no-indent { text-indent: 0; }
 .page p.cont { margin-bottom: 0; }
 a.fn-link { color: #a63d2a; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }

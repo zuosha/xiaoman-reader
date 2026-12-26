@@ -24,8 +24,8 @@ const COLORS = {
   orange: { name: '橙', solid: '#e07f2e', bg: 'rgba(247,178,103,.5)' },
 };
 const HL_STYLES = { highlight: '荧光', underline: '下划线', wavy: '波浪线' };
-const FLIP_MODES = { scroll: '上下滚动', smooth: '平滑翻页', simulation: '仿真翻页', cover: '覆盖翻页' };
-const THEMES = { paper: '#f5efe0', white: '#ffffff', sepia: '#e9d8b8', dark: '#1a1c1e' };
+const FLIP_MODES = { simulation: '仿真', cover: '覆盖', smooth: '平移', scroll: '上下', none: '无动画' };
+const THEMES = { white: '#ffffff', paper: '#f5efe0', green: '#e3f0e2', blue: '#e2ecf7', sepia: '#e9d8b8', dark: '#1a1c1e' };
 // 字体栈：宋体/黑体用系统字体；安卓通常不自带楷体/仿宋/圆体，
 // 这三款改用开源字体按需从 CDN 下载分片（霞鹜文楷/朱雀仿宋/寒蝉全圆体，
 // 均为 OFL 授权），下载失败或离线时落回系统字体兜底。
@@ -75,7 +75,8 @@ function ensureWebFont(key) {
   })().catch((e) => { delete webFontPromises[key]; throw e; });
   return webFontPromises[key];
 }
-let customFontName = ''; // 已导入的自定义字体名（存 IndexedDB，不随 WebDAV 同步）
+let customFontName = '';
+let customBgData = ''; // 已导入的自定义字体名（存 IndexedDB，不随 WebDAV 同步）
 function fontCss() {
   if (settings.font === 'custom' && customFontName) return `"XiaomanCustomFont",${FONTS.serif.css}`;
   return (FONTS[settings.font] || FONTS.serif).css;
@@ -94,7 +95,7 @@ async function loadCustomFont() {
 
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'serif', theme: 'paper',
-  flipMode: 'simulation', hlColor: 'yellow', hlStyle: 'highlight',
+  flipMode: 'simulation', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [],
   ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0,
 };
 
@@ -149,8 +150,10 @@ async function renderShelf() {
     title: (a, b) => String(a.title).localeCompare(String(b.title), 'zh-CN'),
     author: (a, b) => String(a.author || '').localeCompare(String(b.author || ''), 'zh-CN'),
   };
-  const allBooks = (await DB.listBooks()).sort(sorters[sortMode] || sorters.recentRead);
-  const groups = [...new Set(allBooks.map((b) => b.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const allBooks = (await DB.listBooks()).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (sorters[sortMode] || sorters.recentRead)(a, b));
+  const pinnedGroups = settings.pinnedGroups || [];
+  const groups = [...new Set(allBooks.map((b) => b.group).filter(Boolean))]
+    .sort((a, b) => (pinnedGroups.includes(b) ? 1 : 0) - (pinnedGroups.includes(a) ? 1 : 0) || a.localeCompare(b, 'zh-CN'));
   if (shelfGroup && shelfGroup !== '__none__' && !groups.includes(shelfGroup)) shelfGroup = '';
   const books = !shelfGroup ? allBooks
     : shelfGroup === '__none__' ? allBooks.filter((b) => !b.group)
@@ -194,7 +197,7 @@ async function renderShelf() {
         </div>` : ''}
       ${allBooks.length ? `<div class="group-chips">
           <button class="group-chip ${!shelfGroup ? 'active' : ''}" data-group="">全部</button>
-          ${groups.map((g) => `<button class="group-chip ${shelfGroup === g ? 'active' : ''}" data-group="${esc(g)}">${esc(g)}</button>`).join('')}
+          ${groups.map((g) => `<button class="group-chip ${shelfGroup === g ? 'active' : ''}" data-group="${esc(g)}" title="双击置顶/取消置顶分组">${pinnedGroups.includes(g) ? '📌 ' : ''}${esc(g)}</button>`).join('')}
           ${allBooks.some((b) => !b.group) ? `<button class="group-chip ${shelfGroup === '__none__' ? 'active' : ''}" data-group="__none__">未分组</button>` : ''}
         </div>` : ''}
       ${allBooks.length ? `<div class="shelf-section"><span>${shelfGroup === '__none__' ? '未分组' : shelfGroup || '全部书籍'}</span>
@@ -245,6 +248,20 @@ async function renderShelf() {
   };
   document.querySelectorAll('.group-chip').forEach((chip) => {
     chip.onclick = () => { shelfGroup = chip.dataset.group; renderShelf(); };
+    chip.ondblclick = async () => {
+      const g = chip.dataset.group;
+      if (!g || g === '__none__') return;
+      settings.pinnedGroups = settings.pinnedGroups || [];
+      if (settings.pinnedGroups.includes(g)) {
+        settings.pinnedGroups = settings.pinnedGroups.filter((x) => x !== g);
+        toast(`分组「${g}」已取消置顶`);
+      } else {
+        settings.pinnedGroups.push(g);
+        toast(`分组「${g}」已置顶`);
+      }
+      await saveSettings();
+      renderShelf();
+    };
   });
   const viewSelect = document.getElementById('shelfView');
   if (viewSelect) viewSelect.onchange = async () => {
@@ -347,9 +364,10 @@ function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
         <div class="progress-bar"><i style="width:${pct}%"></i></div>
         <div class="book-tags">
           <span class="fmt-tag">${esc((b.format || '').toUpperCase())}</span>
+          ${b.pinned ? '<span class="pin-tag">📌 置顶</span>' : ''}
           <span class="${b.cloud ? 'cloud-tag' : 'local-tag'}">${b.cloud ? '☁ 已同步' : '本地'}</span>
           <span>${pct}%</span>
-          ${c.bm ? `<span title="书签">🔖 ${c.bm}</span>` : ''}
+          ${c.bm ? `<span title="书签"><svg class="bm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg> ${c.bm}</span>` : ''}
           ${c.hl ? `<span title="划线">✎ ${c.hl}</span>` : ''}
         </div>
       </div>
@@ -366,6 +384,7 @@ function openBookMenu(book, anchor) {
   menu.className = 'popup-menu';
   menu.innerHTML = `
     <button data-act="edit">编辑书名和作者</button>
+    <button data-act="pin">${book.pinned ? '取消置顶' : '置顶书籍'}</button>
     <button data-act="group">移动到分组${book.group ? '（当前：' + esc(book.group) + '）' : ''}</button>
     ${book.cloud
       ? '<button data-act="uncloud">从云端移除（保留本地）</button>'
@@ -455,9 +474,11 @@ function openEditBook(book) {
 
 async function importFiles(files) {
   if (!files.length) return;
+  const progress = showProgressModal('导入书籍');
+  let doneCount = 0;
   for (const file of files) {
+    progress.update({ current: doneCount, total: files.length, title: file.name });
     try {
-      toast(`正在导入《${file.name}》…`);
       const ext = file.name.split('.').pop().toLowerCase();
       const id = uid();
       if (ext === 'pdf') {
@@ -485,12 +506,15 @@ async function importFiles(files) {
         toast(`不支持的格式：${file.name}`);
         continue;
       }
-      toast(`《${file.name}》导入完成`);
     } catch (err) {
       console.error(err);
       toast(`导入失败：${file.name}（${err.message || err}）`);
     }
+    doneCount++;
+    progress.update({ current: doneCount, total: files.length, title: file.name });
   }
+  progress.close();
+  toast(`导入完成，共 ${files.length} 本`);
   scheduleSync();
   renderShelf();
 }
@@ -611,13 +635,14 @@ function renderReaderShell() {
       <div class="reader-bar top">
         <button class="icon-btn back-arrow" id="backBtn" aria-label="返回书架">‹</button>
         <div class="title">${esc(R.book.title)}</div>
-        <button class="icon-btn" id="bookmarkBtn" title="加书签" aria-label="加书签">🔖</button>
+        <button class="icon-btn" id="bookmarkBtn" title="加书签" aria-label="加书签"><svg class="bm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg></button>
         <button class="icon-btn" id="readerMenuBtn" title="更多" aria-label="更多">⋮</button>
       </div>
       ${isPdf
         ? '<div class="pdf-stage" id="pdfStage"><div class="pdf-pages" id="pdfPages"></div></div>'
         : '<div class="page-stage" id="stage"></div>'}
       <div class="bookmark-ribbon" id="bookmarkRibbon" hidden></div>
+      <div class="page-footer"><span id="pageNum"></span><span id="pageClock"></span></div>
       <button class="link-back" id="linkBackBtn" hidden>↩ 返回原处</button>
       <div class="reader-bar bottom">
         <div class="bottom-row chapter-row">
@@ -706,6 +731,7 @@ function openReaderMenu(anchor) {
 
 async function closeReader() {
   stopTts();
+  clearInterval(autoReadTimer); autoReadTimer = null;
   const wasCloud = R.book && R.book.cloud;
   await saveProgress();
   // 回书架时立刻把进度推到云端，不等防抖
@@ -744,6 +770,7 @@ function setBarsHidden(hidden) {
 }
 
 function updateChrome() {
+  applyBrightness();
   const info = document.getElementById('pageInfo');
   const slider = document.getElementById('progressSlider');
   if (!info || !R.book) return;
@@ -756,6 +783,17 @@ function updateChrome() {
   }
   if (slider && document.activeElement !== slider) slider.value = Math.round(currentPercent() * 1000);
   // 当前页有书签时，右上角显示书签缎带标识
+  const pageNum = document.getElementById('pageNum');
+  if (pageNum) {
+    pageNum.textContent = R.book.format === 'pdf'
+      ? `${R.pdfPage}/${R.pdfDoc.numPages}`
+      : `${R.chapterIdx + 1}/${R.toc.length || R.book.totalChapters || 1}`;
+  }
+  const clock = document.getElementById('pageClock');
+  if (clock) {
+    const now = new Date();
+    clock.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  }
   const ribbon = document.getElementById('bookmarkRibbon');
   if (ribbon) {
     const chapter = R.book.format === 'pdf' ? R.pdfPage - 1 : R.chapterIdx;
@@ -808,6 +846,41 @@ function applyTextStyle(el) {
   el.style.fontSize = `${settings.fontSize}px`;
   el.style.lineHeight = String(settings.lineHeight);
   el.style.fontFamily = fontCss();
+  el.style.setProperty('--para-gap', `${settings.paraSpacing ?? 0.9}em`);
+}
+
+function applyBrightness() {
+  const reader = document.getElementById('reader');
+  if (!reader) return;
+  let dim = document.getElementById('brightnessDim');
+  if (!dim) {
+    dim = document.createElement('div');
+    dim.id = 'brightnessDim';
+    dim.className = 'brightness-dim';
+    reader.appendChild(dim);
+  }
+  const b = settings.brightness ?? 1;
+  dim.style.opacity = String(Math.max(0, 1 - b) * 0.75);
+  reader.classList.toggle('eye-care', !!settings.eyeCare);
+  reader.classList.toggle('has-custom-bg', !!(settings.customBg && customBgData));
+  if (settings.customBg && customBgData) {
+    reader.style.backgroundImage = `url(${customBgData})`;
+    reader.style.backgroundSize = 'cover';
+    reader.style.backgroundPosition = 'center';
+  } else {
+    reader.style.backgroundImage = '';
+  }
+}
+
+let autoReadTimer = null;
+function restartAutoRead() {
+  clearInterval(autoReadTimer);
+  autoReadTimer = null;
+  if (settings.autoRead > 0) {
+    autoReadTimer = setInterval(() => {
+      if (R.book && !document.hidden) turnPage(1);
+    }, settings.autoRead * 1000);
+  }
 }
 
 function cacheChapterLinks(idx, chapter) {
@@ -1689,6 +1762,7 @@ async function turnPage(dir) {
     await loadChapter(pos.chapterIdx, 0, pos.scrollToEnd);
     return;
   }
+  if (settings.flipMode === 'none') { commitPosition(pos); return; }
   R.flipping = true;
   const flip = setupFlip(dir, pos);
   flip.setProgress(0);
@@ -2148,26 +2222,43 @@ function openSettings() {
     panel.style.setProperty('--fg', getComputedStyle(reader).getPropertyValue('--fg'));
   }
   panel.innerHTML = `
-    <div class="set-row"><label>翻页方式</label><div class="seg" id="flipSeg">
-      ${Object.entries(FLIP_MODES).map(([k, n]) => `<button data-v="${k}" class="${settings.flipMode === k ? 'sel' : ''}">${n}</button>`).join('')}
-    </div></div>
+    <div class="set-row"><label>亮度</label>
+      <input type="range" id="brightness" min="0.3" max="1" step="0.05" value="${settings.brightness ?? 1}" />
+      <button class="pill-btn ${settings.eyeCare ? 'sel' : ''}" id="eyeCareBtn">护眼模式</button></div>
     <div class="set-row"><label>字号</label>
-      <input type="range" id="fontSize" min="14" max="28" step="1" value="${settings.fontSize}" />
-      <span class="set-val" id="fontSizeVal">${settings.fontSize}</span></div>
-    <div class="set-row"><label>行距</label>
-      <input type="range" id="lineHeight" min="1.4" max="2.4" step="0.1" value="${settings.lineHeight}" />
-      <span class="set-val" id="lineHeightVal">${settings.lineHeight.toFixed(1)}</span></div>
+      <button class="pill-btn font-step" id="fontMinus">A⁻</button>
+      <span class="set-val" id="fontSizeVal">${settings.fontSize}</span>
+      <button class="pill-btn font-step" id="fontPlus">A⁺</button>
+      <span class="font-current">${esc((FONTS[settings.font] || {}).name || customFontName || '默认')}</span></div>
     <div class="set-row"><label>字体</label><div class="seg" id="fontSeg">
       ${Object.entries(FONTS).map(([k, f]) => `<button data-v="${k}" class="${settings.font === k ? 'sel' : ''}" style="font-family:${esc(f.css)}">${f.name}</button>`).join('')}
       ${customFontName ? `<button data-v="custom" class="${settings.font === 'custom' ? 'sel' : ''}" style="font-family:'XiaomanCustomFont',serif">${esc(customFontName)}</button>` : ''}
     </div></div>
+    <div class="set-row"><label>颜色</label><div class="seg" id="themeSeg">
+      ${Object.entries(THEMES).map(([k, color]) => `<button class="theme-dot ${settings.theme === k ? 'sel' : ''}" data-v="${k}" style="background:${color}" title="${k}"></button>`).join('')}
+    </div></div>
+    <div class="set-row"><label>背景</label>
+      <button class="pill-btn ${settings.customBg ? 'sel' : ''}" id="customBgBtn">${settings.customBg ? '自定义背景（开）' : '＋ 自定义背景图片'}</button>
+      ${customBgData ? '<button class="pill-btn" id="customBgRemove">移除</button>' : ''}
+      <input type="file" id="bgFileInput" accept="image/*" hidden /></div>
+    <div class="set-row"><label>翻页</label><div class="seg" id="flipSeg">
+      ${Object.entries(FLIP_MODES).map(([k, n]) => `<button data-v="${k}" class="${settings.flipMode === k ? 'sel' : ''}">${n}</button>`).join('')}
+    </div></div>
+    <div class="set-row"><label>其他</label>
+      <button class="pill-btn ${settings.autoRead ? 'sel' : ''}" id="autoReadBtn">${settings.autoRead ? `自动阅读 ${settings.autoRead}秒/页` : '开启自动阅读 ▷'}</button>
+      <button class="pill-btn" id="spacingBtn">间距设置</button></div>
+    <div id="spacingBox" hidden>
+      <div class="set-row"><label>行距</label>
+        <input type="range" id="lineHeight" min="1.4" max="2.4" step="0.1" value="${settings.lineHeight}" />
+        <span class="set-val" id="lineHeightVal">${settings.lineHeight.toFixed(1)}</span></div>
+      <div class="set-row"><label>段距</label>
+        <input type="range" id="paraSpacing" min="0" max="1.8" step="0.1" value="${settings.paraSpacing ?? 0.9}" />
+        <span class="set-val" id="paraSpacingVal">${(settings.paraSpacing ?? 0.9).toFixed(1)}</span></div>
+    </div>
     <div class="set-row"><label></label><div class="font-import">
       <button class="btn ghost font-import-btn" id="importFontBtn">导入字体文件（ttf / otf）</button>
       <input type="file" id="fontFileInput" accept=".ttf,.otf,.woff,.woff2" hidden />
-      <div class="font-tip">楷体/仿宋/圆体为开源字体（霞鹜文楷/朱雀仿宋/寒蝉全圆体），首次选用时联网下载，之后浏览器缓存；离线时自动用系统字体替代。也可以导入自己的字体文件（只存本机，不同步）。</div>
-    </div></div>
-    <div class="set-row"><label>背景</label><div class="seg" id="themeSeg">
-      ${Object.entries(THEMES).map(([k, color]) => `<button class="theme-dot ${settings.theme === k ? 'sel' : ''}" data-v="${k}" style="background:${color}" title="${k}"></button>`).join('')}
+      <div class="font-tip">楷体/仿宋/圆体为开源字体，首次选用时联网下载，之后缓存；离线自动用系统字体替代。导入的字体只存本机。</div>
     </div></div>`;
   document.body.append(scrim, panel);
 
@@ -2234,9 +2325,79 @@ function openSettings() {
     document.getElementById('reader')?.setAttribute('data-theme', settings.theme);
     panel.style.setProperty('--bg', THEMES[settings.theme]);
   });
-  const fs = panel.querySelector('#fontSize');
-  fs.oninput = () => { panel.querySelector('#fontSizeVal').textContent = fs.value; };
-  fs.onchange = async () => { settings.fontSize = Number(fs.value); await repaginate(); };
+  const stepFont = async (delta) => {
+    settings.fontSize = clamp(settings.fontSize + delta, 14, 28);
+    panel.querySelector('#fontSizeVal').textContent = settings.fontSize;
+    await repaginate();
+  };
+  panel.querySelector('#fontMinus').onclick = () => stepFont(-1);
+  panel.querySelector('#fontPlus').onclick = () => stepFont(1);
+  const bright = panel.querySelector('#brightness');
+  bright.oninput = () => { settings.brightness = Number(bright.value); applyBrightness(); };
+  bright.onchange = () => saveSettings();
+  panel.querySelector('#eyeCareBtn').onclick = async (e) => {
+    settings.eyeCare = !settings.eyeCare;
+    e.currentTarget.classList.toggle('sel', settings.eyeCare);
+    applyBrightness();
+    await saveSettings();
+  };
+  const bgInput = panel.querySelector('#bgFileInput');
+  panel.querySelector('#customBgBtn').onclick = async () => {
+    if (customBgData && !settings.customBg) {
+      settings.customBg = true;
+      applyBrightness();
+      await saveSettings();
+      openSettings();
+    } else if (settings.customBg) {
+      settings.customBg = false;
+      applyBrightness();
+      await saveSettings();
+      openSettings();
+    } else bgInput.click();
+  };
+  bgInput.onchange = async () => {
+    const file = bgInput.files[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) { toast('图片太大了（上限 8MB）'); return; }
+    const data = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+    customBgData = data;
+    await DB.putKV('customBg', data);
+    settings.customBg = true;
+    applyBrightness();
+    await saveSettings();
+    toast('自定义背景已启用');
+    openSettings();
+  };
+  const bgRemove = panel.querySelector('#customBgRemove');
+  if (bgRemove) bgRemove.onclick = async () => {
+    customBgData = '';
+    settings.customBg = false;
+    await DB.putKV('customBg', '');
+    applyBrightness();
+    await saveSettings();
+    openSettings();
+  };
+  panel.querySelector('#spacingBtn').onclick = () => {
+    const box = panel.querySelector('#spacingBox');
+    box.hidden = !box.hidden;
+  };
+  const ps = panel.querySelector('#paraSpacing');
+  ps.oninput = () => { panel.querySelector('#paraSpacingVal').textContent = Number(ps.value).toFixed(1); };
+  ps.onchange = async () => { settings.paraSpacing = Number(ps.value); await repaginate(); };
+  panel.querySelector('#autoReadBtn').onclick = async (e) => {
+    const options = [0, 10, 15, 20, 30, 45, 60];
+    const idx = options.indexOf(settings.autoRead || 0);
+    settings.autoRead = options[(idx + 1) % options.length];
+    e.currentTarget.textContent = settings.autoRead ? `自动阅读 ${settings.autoRead}秒/页` : '开启自动阅读 ▷';
+    e.currentTarget.classList.toggle('sel', !!settings.autoRead);
+    restartAutoRead();
+    await saveSettings();
+  };
   const lh = panel.querySelector('#lineHeight');
   lh.oninput = () => { panel.querySelector('#lineHeightVal').textContent = Number(lh.value).toFixed(1); };
   lh.onchange = async () => { settings.lineHeight = Number(lh.value); await repaginate(); };
@@ -2597,6 +2758,7 @@ document.addEventListener('visibilitychange', () => {
   const saved = await DB.getSettings();
   if (saved) settings = { ...settings, ...saved };
   await loadCustomFont();
+  customBgData = (await DB.getKV('customBg')) || '';
   if (settings.font === 'custom' && !customFontName) settings.font = 'serif';
   ensureWebFont(settings.font).catch(() => {});
   await loadSyncConfig();

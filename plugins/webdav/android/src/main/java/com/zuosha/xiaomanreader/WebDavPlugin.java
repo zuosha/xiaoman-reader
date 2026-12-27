@@ -1,5 +1,8 @@
 package com.zuosha.xiaomanreader;
 
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -50,6 +53,35 @@ public class WebDavPlugin extends Plugin {
             .writeTimeout(120, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .build();
+
+    @PluginMethod
+    public void mediaUpdate(PluginCall call) {
+        Context ctx = getContext();
+        MediaService.listener = (cmd) -> {
+            JSObject data = new JSObject();
+            data.put("cmd", cmd);
+            notifyListeners("mediaAction", data);
+        };
+        Intent i = new Intent(ctx, MediaService.class);
+        i.setAction(MediaService.ACTION_UPDATE);
+        i.putExtra("title", call.getString("title", "小满阅读器听书"));
+        i.putExtra("text", call.getString("text", ""));
+        i.putExtra("playing", Boolean.TRUE.equals(call.getBoolean("playing", Boolean.TRUE)));
+        try {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Exception ignored) {}
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void mediaStop(PluginCall call) {
+        Context ctx = getContext();
+        Intent i = new Intent(ctx, MediaService.class);
+        i.setAction(MediaService.ACTION_STOP);
+        try { ctx.startService(i); } catch (Exception ignored) {}
+        call.resolve();
+    }
 
     @PluginMethod
     public void request(PluginCall call) {

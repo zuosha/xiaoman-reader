@@ -997,7 +997,13 @@ function openReaderMenu(anchor) {
 async function closeReader() {
   stopReadTimer();
   if (R.customSel) clearCustomSel();
-  stopTts();
+  // 听书不中断：收起全屏播放页，保留悬浮条+通知栏控制，退出书籍继续播
+  if (TTS.active) {
+    TTS.detached = true;
+    TTS.bookId = R.book.id; TTS.bookTitle = R.book.title; TTS.toc = R.toc;
+    document.getElementById('ttsPlayer')?.remove();
+    showTtsFloat();
+  }
   clearInterval(autoReadTimer); autoReadTimer = null;
   const wasCloud = R.book && R.book.cloud;
   await saveProgress();
@@ -1066,7 +1072,7 @@ function updateChrome() {
       const totalPages = Math.max(1, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
       const before = counts.slice(0, R.chapterIdx).reduce((n, x) => n + x, 0);
       const cur = counts.length
-        ? Math.round((before + chapterWords * ((R.pageIdx + 1) / Math.max(1, R.pages.length))) / charsPerPage)
+        ? Math.round(before / charsPerPage) + R.pageIdx + 1
         : Math.round(currentPercent() * totalPages);
       pageNum.textContent = `${clamp(cur, 1, totalPages)}/${totalPages}`;
     }
@@ -1089,7 +1095,7 @@ function updateBookmarkRibbon(chapter, page) {
   const hasBookmark = R.bookmarks.some((b) => b.chapter === ch
     && (R.book.format === 'pdf' || b.page === pg));
   const ribbon = document.getElementById('bookmarkRibbon');
-  if (ribbon) ribbon.hidden = !hasBookmark;
+  if (ribbon) ribbon.hidden = true; // 书签缎带已画进每一页，翻页跟着动
   const bmBtn = document.getElementById('bookmarkBtn');
   if (bmBtn) {
     const svg = bmBtn.querySelector('svg');
@@ -1163,6 +1169,17 @@ function applyTextStyle(el) {
   el.style.setProperty('--para-gap', `${settings.paraSpacing ?? 0.9}em`);
 }
 
+function applyPageBg(pageEl) {
+  if (!pageEl) return;
+  if (settings.customBg && customBgData) {
+    pageEl.style.backgroundImage = `url(${customBgData})`;
+    pageEl.style.backgroundSize = 'cover';
+    pageEl.style.backgroundPosition = 'center';
+  } else {
+    pageEl.style.backgroundImage = '';
+  }
+}
+
 function applyBrightness() {
   const reader = document.getElementById('reader');
   if (!reader) return;
@@ -1177,13 +1194,8 @@ function applyBrightness() {
   dim.style.opacity = String(Math.max(0, 1 - b) * 0.75);
   reader.classList.toggle('eye-care', !!settings.eyeCare);
   reader.classList.toggle('has-custom-bg', !!(settings.customBg && customBgData));
-  if (settings.customBg && customBgData) {
-    reader.style.backgroundImage = `url(${customBgData})`;
-    reader.style.backgroundSize = 'cover';
-    reader.style.backgroundPosition = 'center';
-  } else {
-    reader.style.backgroundImage = '';
-  }
+  reader.style.backgroundImage = ''; // 背景图挂在每一页上，翻页时跟着书页一起动
+  document.querySelectorAll('#reader .page').forEach(applyPageBg);
 }
 
 let autoReadTimer = null;
@@ -1268,8 +1280,11 @@ function segmentHtml(seg) {
   return `<p class="${cls}" data-start="${seg.start}">${html}</p>`;
 }
 
-function pageHtml(segments) {
-  return `<div class="page-inner">${segments.map(segmentHtml).join('')}</div>`;
+function pageHtml(segments, chapterIdx = R.chapterIdx, pageIdx = R.pageIdx) {
+  const has = R.book && R.book.format !== 'pdf'
+    && R.bookmarks.some((b) => b.chapter === chapterIdx && b.page === pageIdx);
+  const ribbon = has ? '<div class="bookmark-ribbon in-page"></div>' : '';
+  return `${ribbon}<div class="page-inner">${segments.map(segmentHtml).join('')}</div>`;
 }
 
 function paginate(segments, extraReserve = 0) {
@@ -1433,6 +1448,7 @@ function renderBasePage() {
   basePageEl = page;
   page.classList.toggle('scroll-mode', settings.flipMode === 'scroll');
   applyTextStyle(page);
+  applyPageBg(page);
   page.innerHTML = pageHtml(R.pages[R.pageIdx] || []);
   page.scrollTop = 0;
   bindMarkClicks(page);
@@ -1512,13 +1528,14 @@ function splitSentences(chapterIdx) {
     const text = m[0].trim();
     if (!text || text.startsWith('[[IMG:')) continue;
     const start = m.index + m[0].indexOf(text);
+    const para = (full.slice(0, start).match(/\n/g) || []).length;
     const prev = sentences[sentences.length - 1];
     // 短句合并，减少请求次数和句间停顿；单句上限约 140 字
-    if (prev && prev.text.length < 40 && prev.text.length + text.length <= 140) {
+    if (prev && prev.para === para && prev.text.length < 40 && prev.text.length + text.length <= 140) {
       prev.text += text;
       prev.end = start + text.length;
     } else {
-      sentences.push({ text, start, end: start + text.length });
+      sentences.push({ text, start, end: start + text.length, para });
     }
   }
   return sentences;
@@ -1543,6 +1560,7 @@ function ttsAudioUrl(sentence) {
 
 function ttsShowSentence() {
   // 高亮当前句并翻到所在页
+  if (!R.book || TTS.detached) return;
   if (TTS.chapterIdx !== R.chapterIdx) return;
   const sentence = TTS.sentences[TTS.idx];
   if (!sentence) return;
@@ -1612,12 +1630,24 @@ async function ttsPlayCurrent() {
 }
 
 async function ttsNextChapter() {
-  if (TTS.chapterIdx + 1 >= R.toc.length) { stopTts(); toast('已经读到全书结尾了'); return; }
-  await loadChapter(TTS.chapterIdx + 1, 0);
-  TTS.chapterIdx = R.chapterIdx;
-  TTS.sentences = splitSentences(TTS.chapterIdx);
+  const toc = TTS.detached ? (TTS.toc || []) : R.toc;
+  if (TTS.chapterIdx + 1 >= toc.length) { stopTts(); toast('已经读到全书结尾了'); return; }
+  if (TTS.detached) {
+    const chapter = await DB.getChapter(TTS.bookId, TTS.chapterIdx + 1);
+    if (!chapter) { stopTts(); return; }
+    TTS.chapterIdx += 1;
+    const savedFull = R.fullText;
+    R.fullText = `${chapter.title}\n${chapter.text}`;
+    TTS.sentences = splitSentences(TTS.chapterIdx);
+    R.fullText = savedFull;
+  } else {
+    await loadChapter(TTS.chapterIdx + 1, 0);
+    TTS.chapterIdx = R.chapterIdx;
+    TTS.sentences = splitSentences(TTS.chapterIdx);
+  }
   TTS.idx = 0;
   renderTtsPlayer();
+  updateMediaNotification();
   if (TTS.playing) ttsPlayCurrent();
 }
 
@@ -1640,8 +1670,20 @@ function ttsAdvance(dir) {
   else { ttsShowSentence(); updateTtsPanel(); }
 }
 
+function updateMediaNotification() {
+  if (!Capacitor.isNativePlatform()) return;
+  const toc = TTS.detached ? (TTS.toc || []) : R.toc;
+  const chapter = toc && toc[TTS.chapterIdx];
+  NativeBridge.mediaUpdate({
+    title: TTS.detached ? (TTS.bookTitle || '小满阅读器') : (R.book ? R.book.title : '小满阅读器'),
+    text: chapter ? chapter.title : '听书',
+    playing: !!TTS.playing,
+  }).catch(() => {});
+}
 function stopTts() {
   TTS.active = false;
+  TTS.detached = false;
+  if (Capacitor.isNativePlatform()) NativeBridge.mediaStop().catch(() => {});
   TTS.playing = false;
   TTS.generation++;
   if (TTS.audio) { TTS.audio.pause(); TTS.audio.removeAttribute('src'); }
@@ -1673,6 +1715,7 @@ function fmtClock(sec) {
 }
 
 function updateTtsPanel() {
+  if (TTS.active) updateMediaNotification();
   const playBtn = document.getElementById('ttsFloatPlay');
   if (playBtn) playBtn.textContent = TTS.playing ? '⏸' : '▶';
   const playerBtn = document.getElementById('ttsPlayerPlay');
@@ -1724,15 +1767,26 @@ function ttsJumpTo(idx) {
 }
 
 async function ttsJumpChapter(dir) {
+  const toc = TTS.detached ? (TTS.toc || []) : R.toc;
   const target = TTS.chapterIdx + dir;
   if (target < 0) { toast('已经是第一章了'); return; }
-  if (target >= R.toc.length) { toast('已经是最后一章了'); return; }
+  if (target >= toc.length) { toast('已经是最后一章了'); return; }
   TTS.generation++;
   if (TTS.audio) TTS.audio.pause();
   if (TTS.useSystem) ttsStopSystem();
-  await loadChapter(target, 0);
-  TTS.chapterIdx = R.chapterIdx;
-  TTS.sentences = splitSentences(TTS.chapterIdx);
+  if (TTS.detached) {
+    const chapter = await DB.getChapter(TTS.bookId, target);
+    if (!chapter) return;
+    TTS.chapterIdx = target;
+    const savedFull = R.fullText;
+    R.fullText = `${chapter.title}\n${chapter.text}`;
+    TTS.sentences = splitSentences(target);
+    R.fullText = savedFull;
+  } else {
+    await loadChapter(target, 0);
+    TTS.chapterIdx = R.chapterIdx;
+    TTS.sentences = splitSentences(TTS.chapterIdx);
+  }
   TTS.idx = 0;
   renderTtsPlayer();
   if (TTS.playing) ttsPlayCurrent();
@@ -1765,8 +1819,14 @@ function renderTtsPlayer() {
   if (!player) return;
   const chapter = R.toc[TTS.chapterIdx];
   player.querySelector('#ttsPlayerTitle').textContent = chapter ? chapter.title : R.book.title;
+  const paras = [];
+  TTS.sentences.forEach((s, i) => {
+    const key = s.para || 0;
+    if (!paras.length || paras[paras.length - 1].key !== key) paras.push({ key, items: [] });
+    paras[paras.length - 1].items.push(`<span class="tts-sent${i === TTS.idx ? ' cur' : ''}" data-i="${i}">${esc(s.text)}</span>`);
+  });
   player.querySelector('#ttsPlayerText').innerHTML =
-    TTS.sentences.map((s, i) => `<span class="tts-sent${i === TTS.idx ? ' cur' : ''}" data-i="${i}">${esc(s.text)}</span>`).join('');
+    paras.map((g) => `<p class="tts-para">${g.items.join('')}</p>`).join('');
   player.querySelectorAll('.tts-sent').forEach((el) => {
     el.onclick = () => ttsJumpTo(Number(el.dataset.i));
   });
@@ -1892,6 +1952,13 @@ function openTtsPanel() {
       if (TTS.playing && TTS.useSystem && utteranceId === TTS.currentUtterance) ttsAdvance(1);
     };
     NativeBridge.addListener('ttsDone', onDone);
+    NativeBridge.addListener('mediaAction', ({ cmd }) => {
+      if (!TTS.active) return;
+      if (cmd === 'toggle') toggleTtsPlay();
+      else if (cmd === 'next') ttsJumpChapter(1);
+      else if (cmd === 'prev') ttsJumpChapter(-1);
+      else if (cmd === 'stop') stopTts();
+    });
     NativeBridge.addListener('ttsError', onDone);
   }
   showTtsFloat();
@@ -1961,8 +2028,9 @@ function makePageEl(pos) {
   applyTextStyle(wrap);
   const saved = R.chapterIdx;
   R.chapterIdx = pos.chapterIdx;
-  wrap.innerHTML = pageHtml(pos.pages[pos.pageIdx]);
+  wrap.innerHTML = pageHtml(pos.pages[pos.pageIdx], pos.chapterIdx, pos.pageIdx);
   R.chapterIdx = saved;
+  applyPageBg(wrap);
   return wrap;
 }
 
@@ -1977,6 +2045,7 @@ function setupFlip(dir, pos) {
     p.className = 'page';
     applyTextStyle(p);
     p.innerHTML = currentHtml;
+    applyPageBg(p);
     return p;
   };
   let setProgress;
@@ -2262,7 +2331,7 @@ function bindGestures(el) {
     // 下拉添加/取消书签（左右翻页模式与 PDF；上下滚动模式不触发以免冲突）
     const dy = e.clientY - startY;
     const dxTotal = e.clientX - startX;
-    if (dy > 80 && Math.abs(dy) > Math.abs(dxTotal) * 1.5
+    if (dy > 64 && Math.abs(dy) > Math.abs(dxTotal) * 1.5
         && (R.book.format === 'pdf' || settings.flipMode !== 'scroll')) {
       addBookmark(true);
       return;
@@ -2836,7 +2905,7 @@ function openSettings() {
   panel.innerHTML = `
     <div class="set-row"><label>亮度</label>
       <input type="range" id="brightness" min="0.3" max="1" step="0.05" value="${settings.brightness ?? 1}" />
-      <button class="pill-btn ${settings.eyeCare ? 'sel' : ''}" id="eyeCareBtn">护眼模式</button></div>
+      </div>
     <div class="set-row"><label>字号</label>
       <button class="pill-btn font-step" id="fontMinus">A⁻</button>
       <span class="set-val" id="fontSizeVal">${settings.fontSize}</span>
@@ -2933,9 +3002,7 @@ function openSettings() {
     }
   };
   segBind('themeSeg', 'theme', async () => {
-    settings.eyeCare = false; // 选了背景色就以它为准，护眼绿罩先关掉
-    const eyeBtn = panel.querySelector('#eyeCareBtn');
-    if (eyeBtn) eyeBtn.classList.remove('sel');
+    settings.eyeCare = false;
     applyBrightness();
     await saveSettings();
     document.getElementById('reader')?.setAttribute('data-theme', settings.theme);
@@ -2951,12 +3018,6 @@ function openSettings() {
   const bright = panel.querySelector('#brightness');
   bright.oninput = () => { settings.brightness = Number(bright.value); applyBrightness(); };
   bright.onchange = () => saveSettings();
-  panel.querySelector('#eyeCareBtn').onclick = async (e) => {
-    settings.eyeCare = !settings.eyeCare;
-    e.currentTarget.classList.toggle('sel', settings.eyeCare);
-    applyBrightness();
-    await saveSettings();
-  };
   const bgInput = panel.querySelector('#bgFileInput');
   panel.querySelector('#customBgBtn').onclick = async () => {
     if (customBgData && !settings.customBg) {

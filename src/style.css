@@ -413,3 +413,9 @@ img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 /* ---------- v0.1.30 ---------- */
 .sub-heading { font-size: 1.02em; font-weight: 600; }
 .bookmark-ribbon { transition: none; }
+
+/* ---------- v0.1.31 ---------- */
+.page p.cont { text-align-last: justify; }
+.bookmark-ribbon.in-page { position: absolute; }
+.tts-para { margin: 0 0 .9em; text-indent: 2em; line-height: 1.9; }
+#ttsFloat { z-index: 120; }

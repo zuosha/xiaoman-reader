@@ -177,6 +177,16 @@ function htmlToParagraphs(html) {
       return;
     }
     el.querySelectorAll('img,image,object,embed,input[type=image],video[poster],[style*="background"]').forEach(pushImg);
+    // 目录页：一块里塞了很多链接（每章一个 a），逐个链接拆成一段，保留跳转
+    const linkEls = Array.from(el.querySelectorAll('a[href]'))
+      .filter((a) => a.textContent.trim() && !/^(https?:|mailto:)/i.test(a.getAttribute('href') || ''));
+    if (linkEls.length >= 3) {
+      linkEls.forEach((a) => {
+        const t = a.textContent.replace(/\s+/g, ' ').trim();
+        paras.push({ text: t, links: [{ start: 0, end: t.length, href: a.getAttribute('href') }], anchors: a.id ? { [a.id]: 0 } : {} });
+      });
+      return;
+    }
     const p = extractBlock(el);
     if (p.text) {
       // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记；图注单独标记不凸显
@@ -411,8 +421,10 @@ export async function parseEpub(file, onProgress) {
       // 目录锚点命中：从这一段起是新的一章
       while (tocIdx < fileToc.length) {
         const entry = fileToc[tocIdx];
+        const plain = p.text.replace(/^\[\[(H|CAP)\]\]/, '').trim();
         const hit = (entry.anchor && p.anchors && entry.anchor in p.anchors)
-          || (!entry.anchor && tocIdx > 0 && p.text.replace(/^\[\[H\]\]/, '').trim() === entry.title);
+          || (tocIdx > 0 && (plain === entry.title
+            || (entry.title.length >= 4 && plain.startsWith(entry.title) && plain.length <= entry.title.length + 12)));
         if (!hit) break;
         tocIdx++;
         if (parts[parts.length - 1].paras.length) parts.push({ title: entry.title, paras: [] });

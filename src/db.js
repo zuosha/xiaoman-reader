@@ -89,7 +89,7 @@ export const DB = {
       t.onabort = () => reject(t.error);
     });
   },
-  async putChapters(chapters) {
+  async putChapters(chapters, onProgress) {
     // 分批事务写入并让出主线程：大书（图片多）一次写完会卡死/闪退
     const db = await openDB();
     for (let i = 0; i < chapters.length; i += 64) {
@@ -102,7 +102,28 @@ export const DB = {
         t.onerror = () => reject(t.error);
         t.onabort = () => reject(t.error);
       });
+      if (onProgress) onProgress(Math.min(chapters.length, i + 64), chapters.length);
       await new Promise((r) => setTimeout(r, 0));
+    }
+  },
+  // 逐章游标遍历：大书上传时不把整本章节读进内存（20MB epub 整本读入会闪退）
+  async eachChapter(bookId, fn) {
+    const db = await openDB();
+    const rows = await new Promise((resolve, reject) => {
+      const out = [];
+      const req = db.transaction('chapters', 'readonly').objectStore('chapters')
+        .index('bookId').openCursor(IDBKeyRange.only(bookId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) { out.push(cursor.primaryKey); cursor.continue(); }
+        else resolve(out);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    rows.sort((a, b) => Number(String(a).split(':').pop()) - Number(String(b).split(':').pop()));
+    for (const key of rows) {
+      const chapter = await get('chapters', key);
+      if (chapter) await fn(chapter);
     }
   },
   async deleteChapters(bookId) {

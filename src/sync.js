@@ -110,7 +110,20 @@ async function localSnapshot() {
   const [allBooks, allBookmarks, allHighlights, readerSettings, readDays] = await Promise.all([
     DB.listBooks(), DB.listAllBookmarks(), DB.listAllHighlights(), DB.getSettings(), DB.getKV('readDays'),
   ]);
-  const books = allBooks.filter((b) => b.cloud);
+  const books = [];
+  for (const b of allBooks.filter((x) => x.cloud)) {
+    // 封面原图可能几 MB，进 library.json 会让每次同步都背着它跑、易闪退：同步前缩到小图
+    if (b.cover && b.cover.length > 400000) {
+      const small = await shrinkCover(b.cover);
+      if (small && small.length < b.cover.length) {
+        const updated = { ...b, cover: small };
+        await DB.putBook(updated);
+        books.push(updated);
+        continue;
+      }
+    }
+    books.push(b);
+  }
   const cloudIds = new Set(books.map((b) => b.id));
   return {
     ...emptyLibrary(),
@@ -155,8 +168,6 @@ async function uploadBookContent(book, remoteBooks) {
   } else {
     // 分片上传：大书（几十 MB 的 epub）整本拼一个 JSON 过原生桥会内存溢出闪退，
     // 改成每片约 1.5MB 逐片 PUT，最后写一份清单指向各分片
-    const chapters = await DB.listChapters(book.id);
-    if (!chapters.length) return;
     const PART_LIMIT = 1500000;
     let part = [];
     let partSize = 0;
@@ -171,13 +182,16 @@ async function uploadBookContent(book, remoteBooks) {
       partSize = 0;
       await new Promise((r) => setTimeout(r, 0));
     };
-    for (const c of chapters) {
+    let seen = 0;
+    await DB.eachChapter(book.id, async (c) => {
+      seen++;
       const item = { idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [] };
-      const size = (c.text || '').length + (c.images || []).reduce((n, im) => n + (im.dataUrl || '').length, 0);
+      const size = (c.text || '').length + (c.images || []).reduce((n, im) => n + (im.data || im.dataUrl || '').length, 0);
       if (part.length && partSize + size > PART_LIMIT) await flush();
       part.push(item);
       partSize += size;
-    }
+    });
+    if (!seen) return;
     await flush();
     body = JSON.stringify({ version: 2, bookId: book.id, parts: partIdx });
   }
@@ -238,7 +252,7 @@ async function applyMerged(merged, local) {
   for (const book of merged.books) {
     if (localIds.has(book.id)) await DB.putBook({ ...book, cloud: true });
   }
-  state.cloudCatalog = merged.books;
+  state.cloudCatalog = merged.books.map((b) => (b.cover && b.cover.length > 400000 ? { ...b, cover: '' } : b));
 
   const mergedBm = new Set(merged.bookmarks.map((b) => b.id));
   for (const b of local.bookmarks) if (!mergedBm.has(b.id)) await DB.deleteBookmark(b.id);
@@ -384,4 +398,16 @@ export function autoSyncOnOpen() {
   }
   if (Date.now() - (state.lastSyncAt || 0) < 30000) return Promise.resolve(false);
   return syncNow().then(() => true).catch(() => false);
+}
+
+async function shrinkCover(dataUrl) {
+  try {
+    const img = await createImageBitmap(await (await fetch(dataUrl)).blob());
+    const scale = Math.min(1, 360 / img.width);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch { return null; }
 }

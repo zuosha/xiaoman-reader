@@ -523,12 +523,8 @@ function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
         <div class="m">${esc(b.author || '佚名')}</div>
         <div class="progress-bar"><i style="width:${pct}%"></i></div>
         <div class="book-tags">
-          <span class="fmt-tag">${esc((b.format || '').toUpperCase())}</span>
-          ${b.pinned ? '<span class="pin-tag">📌 置顶</span>' : ''}
           <span class="${b.cloud ? 'cloud-tag' : 'local-tag'}">${b.cloud ? '☁ 已同步' : '本地'}</span>
           <span>${pct}%</span>
-          ${c.bm ? `<span title="书签"><svg class="bm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg> ${c.bm}</span>` : ''}
-          ${c.hl ? `<span title="划线">✎ ${c.hl}</span>` : ''}
         </div>
       </div>
     </div>`;
@@ -709,6 +705,7 @@ async function resplitToc(book) {
 async function importFiles(files, targetGroup = '') {
   if (!files.length) return;
   const progress = showProgressModal('导入书籍');
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30))); // 先让进度弹窗画出来
   let doneCount = 0;
   let okCount = 0;
   let failCount = 0;
@@ -732,13 +729,16 @@ async function importFiles(files, targetGroup = '') {
         await doc.destroy();
         okCount++;
       } else if (ext === 'txt' || ext === 'epub') {
-        const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file, (done, total) => progress.update({ current: doneCount + done / Math.max(1, total), total: files.length, title: file.name }));
+        const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file, (done, total) => progress.update({ current: doneCount + 0.7 * done / Math.max(1, total), total: files.length, title: file.name }));
         const book = {
           id, title: parsed.title, author: parsed.author, format: parsed.format, cover: parsed.cover,
           totalChapters: parsed.chapters.length, chapterTitles: parsed.chapters.map((c) => c.title), chapterWordCounts: parsed.chapters.map((c) => c.text.length), wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), cloud: false, group: targetGroup || '', createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
           progress: { chapter: 0, page: 0, percent: 0 },
         };
-        await DB.putChapters(parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })));
+        await DB.putChapters(
+          parsed.chapters.map((c, i) => ({ id: `${id}:${i}`, bookId: id, idx: i, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })),
+          (done, total) => progress.update({ current: doneCount + 0.7 + 0.3 * done / Math.max(1, total), total: files.length, title: file.name }),
+        );
         await DB.putBook(book);
         okCount++;
       } else {
@@ -1053,12 +1053,20 @@ function updateChrome() {
   // 当前页有书签时，右上角显示书签缎带标识
   const pageNum = document.getElementById('pageNum');
   if (pageNum) {
-    // 页码是本章内的页数，翻页就变（之前显示的是章节数，翻页不变）
-    pageNum.textContent = R.book.format === 'pdf'
-      ? `${R.pdfPage}/${R.pdfDoc.numPages}`
-      : settings.flipMode === 'scroll'
-        ? `${R.chapterIdx + 1}/${R.toc.length || 1} 章`
-        : `${R.pageIdx + 1}/${R.pages.length || 1}`;
+    // 当前页码 / 全书总页数（按字数估算全书页数）
+    if (R.book.format === 'pdf') {
+      pageNum.textContent = `${R.pdfPage}/${R.pdfDoc.numPages}`;
+    } else {
+      const counts = R.book.chapterWordCounts || [];
+      const chapterWords = counts[R.chapterIdx] || (R.fullText || '').length || 1;
+      const charsPerPage = Math.max(1, chapterWords / Math.max(1, R.pages.length));
+      const totalPages = Math.max(R.pages.length, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
+      const before = counts.slice(0, R.chapterIdx).reduce((n, x) => n + x, 0);
+      const cur = counts.length
+        ? Math.round((before + chapterWords * ((R.pageIdx + 1) / Math.max(1, R.pages.length))) / charsPerPage)
+        : Math.round(currentPercent() * totalPages);
+      pageNum.textContent = `${clamp(cur, 1, totalPages)}/${totalPages}`;
+    }
   }
   const pageHeader = document.getElementById('pageHeader');
   if (pageHeader) {
@@ -1069,10 +1077,15 @@ function updateChrome() {
     const now = new Date();
     clock.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
+  updateBookmarkRibbon();
+}
+
+function updateBookmarkRibbon(chapter, page) {
+  const ch = chapter != null ? chapter : (R.book.format === 'pdf' ? R.pdfPage - 1 : R.chapterIdx);
+  const pg = page != null ? page : R.pageIdx;
+  const hasBookmark = R.bookmarks.some((b) => b.chapter === ch
+    && (R.book.format === 'pdf' || b.page === pg));
   const ribbon = document.getElementById('bookmarkRibbon');
-  const chapter = R.book.format === 'pdf' ? R.pdfPage - 1 : R.chapterIdx;
-  const hasBookmark = R.bookmarks.some((b) => b.chapter === chapter
-    && (R.book.format === 'pdf' || b.page === R.pageIdx));
   if (ribbon) ribbon.hidden = !hasBookmark;
   const bmBtn = document.getElementById('bookmarkBtn');
   if (bmBtn) {
@@ -1267,7 +1280,7 @@ function paginate(segments, extraReserve = 0) {
   // 底部再留一点余量：安卓导航栏/手势条可能盖住 WebView 底部一截。
   // 注意把测量高度本身缩掉预留量：scrollHeight 最小等于 clientHeight，
   // 若只在比较时减预留，连空内容都会判定放不下（一页一段事故）
-  const reserve = 12 + extraReserve;
+  const reserve = 6 + extraReserve;
   const availH = measure.clientHeight - reserve;
   measure.style.height = `${availH}px`;
   const htmlCache = new Map();
@@ -2086,6 +2099,7 @@ async function turnPage(dir) {
     return;
   }
   if (settings.flipMode === 'none') { commitPosition(pos); return; }
+  updateBookmarkRibbon(pos.chapterIdx, pos.pageIdx); // 书签标识立刻跟上，不等动画结束
   R.flipping = true;
   const flip = setupFlip(dir, pos);
   flip.setProgress(0);
@@ -2146,8 +2160,11 @@ function bindGestures(el) {
 
   let longPressTimer = null;
   let selExtending = false;
+  const activePointers = new Set();
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
+    activePointers.add(e.pointerId);
+    if (activePointers.size > 1) { clearTimeout(longPressTimer); return; } // 多指不选字，只有单指长按才选
     startX = e.clientX; startY = e.clientY; startT = performance.now();
     dragging = false; moved = false; dragDir = 0; dragPos = null; dragFlip = null;
     selExtending = false;
@@ -2196,6 +2213,7 @@ function bindGestures(el) {
   });
 
   const endPointer = (e) => {
+    activePointers.delete(e.pointerId);
     clearTimeout(longPressTimer);
     if (!R.book) return;
     if (selExtending) { selExtending = false; showCustomSel(); return; }
@@ -2365,8 +2383,10 @@ function positionToolbar(el, rect) {
 function customSelRect() {
   const marks = basePageEl ? basePageEl.querySelectorAll('mark.custom-sel') : [];
   if (!marks.length) return null;
-  const first = marks[0].getBoundingClientRect();
-  const last = marks[marks.length - 1].getBoundingClientRect();
+  const firstRects = marks[0].getClientRects();
+  const lastRects = marks[marks.length - 1].getClientRects();
+  const first = firstRects[0] || marks[0].getBoundingClientRect();
+  const last = lastRects[lastRects.length - 1] || marks[marks.length - 1].getBoundingClientRect();
   return {
     left: Math.min(first.left, last.left), right: Math.max(first.right, last.right),
     top: first.top, bottom: last.bottom,
@@ -2469,14 +2489,17 @@ function showCustomSel(light = false) {
   document.querySelectorAll('.sel-handle').forEach((n) => n.remove());
   const marks = basePageEl ? basePageEl.querySelectorAll('mark.custom-sel') : [];
   if (!marks.length) return;
-  const first = marks[0].getBoundingClientRect();
-  const last = marks[marks.length - 1].getBoundingClientRect();
+  // 用逐行矩形取首尾：整块 boundingRect 的左边缘是页边距，不是选中文字的起点
+  const firstRects = marks[0].getClientRects();
+  const lastRects = marks[marks.length - 1].getClientRects();
+  const first = firstRects[0] || marks[0].getBoundingClientRect();
+  const last = lastRects[lastRects.length - 1] || marks[marks.length - 1].getBoundingClientRect();
   // 首尾手柄做成方向相反的水滴形，一眼分清：起始在选区左上、尖端朝下指字；结束在右下、尖端朝上
   [['start', first.left, first.top], ['end', last.right, last.bottom]].forEach(([which, x, y]) => {
     const h = document.createElement('div');
     h.className = `sel-handle ${which}`;
-    h.style.left = which === 'start' ? `${x - 22}px` : `${x - 4}px`;
-    h.style.top = which === 'start' ? `${y - 26}px` : `${y}px`;
+    h.style.left = which === 'start' ? `${x - 24}px` : `${x - 2}px`;
+    h.style.top = which === 'start' ? `${y - 24}px` : `${y - 2}px`;
     h.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       // 拖动监听挂 window：showCustomSel 会重建手柄，挂手柄自身拖两下就断
@@ -2629,7 +2652,6 @@ function openTocSheet() {
   sheet.innerHTML = `
     <div class="toc-handle"></div>
     <div class="toc-head">
-      ${coverHtml(R.book, 'toc-cover')}
       <div class="toc-book-title">${esc(R.book.title)}</div>
       <button class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
@@ -2639,7 +2661,7 @@ function openTocSheet() {
     </div>
     <div class="toc-meta"><span>共${R.toc.length}${R.book.format === 'pdf' ? '页' : '章'}</span>
       <button id="tocOrder">${tocReversed ? '正序' : '倒序'}</button></div>
-    <div class="toc-body"></div>`;
+    <div class="toc-body-wrap"><div class="toc-body"></div><div class="toc-scrollbar"><div class="toc-thumb"></div></div></div>`;
   document.body.append(scrim, sheet);
   sheet.querySelector('[data-close]').onclick = closePanels;
   sheet.querySelectorAll('[data-tab]').forEach((btn) => {
@@ -2655,6 +2677,33 @@ function openTocSheet() {
     renderList();
   };
   renderList();
+  // 固定长度滚动条：章节再多也好拖
+  const tocBody = sheet.querySelector('.toc-body');
+  const tocBar = sheet.querySelector('.toc-scrollbar');
+  const tocThumb = sheet.querySelector('.toc-thumb');
+  const syncThumb = () => {
+    const max = tocBody.scrollHeight - tocBody.clientHeight;
+    tocBar.style.display = max > 4 ? '' : 'none';
+    const trackH = tocBar.clientHeight - 64;
+    tocThumb.style.top = `${max > 0 ? (tocBody.scrollTop / max) * trackH : 0}px`;
+  };
+  tocBody.addEventListener('scroll', syncThumb);
+  setTimeout(syncThumb, 60);
+  tocThumb.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    tocThumb.setPointerCapture(e.pointerId);
+    const startY = e.clientY;
+    const startTop = tocBody.scrollTop;
+    const max = tocBody.scrollHeight - tocBody.clientHeight;
+    const trackH = Math.max(1, tocBar.clientHeight - 64);
+    const move = (ev) => { tocBody.scrollTop = startTop + ((ev.clientY - startY) / trackH) * max; };
+    const up = () => {
+      tocThumb.removeEventListener('pointermove', move);
+      tocThumb.removeEventListener('pointerup', up);
+    };
+    tocThumb.addEventListener('pointermove', move);
+    tocThumb.addEventListener('pointerup', up);
+  });
   // 旧书没有每章字数：后台算一次存回，下次打开目录就有
   if (!R.book.chapterWordCounts && R.book.format !== 'pdf') {
     DB.listChapters(R.book.id).then(async (chapters) => {
@@ -2865,6 +2914,10 @@ function openSettings() {
     }
   };
   segBind('themeSeg', 'theme', async () => {
+    settings.eyeCare = false; // 选了背景色就以它为准，护眼绿罩先关掉
+    const eyeBtn = panel.querySelector('#eyeCareBtn');
+    if (eyeBtn) eyeBtn.classList.remove('sel');
+    applyBrightness();
     await saveSettings();
     document.getElementById('reader')?.setAttribute('data-theme', settings.theme);
     panel.style.setProperty('--bg', THEMES[settings.theme]);
@@ -3155,7 +3208,8 @@ async function renderCloudPage() {
           <h1>云端书库</h1>
           <div class="shelf-count" id="cloudCount">正在读取云端目录…</div>
         </div>
-        <span><button class="btn ghost" id="cloudSyncSettings">同步设置</button>
+        <span><button class="btn ghost" id="cloudSelectAll">全选</button>
+        <button class="btn ghost" id="cloudSyncSettings">同步设置</button>
         <button class="btn ghost" id="cloudRefresh">刷新</button></span>
       </div>
       <input class="shelf-search" id="cloudSearch" type="search" placeholder="输入书名或作者，筛选云端书籍" />
@@ -3202,6 +3256,12 @@ async function renderCloudPage() {
     .map((el) => catalog.find((b) => b.id === el.dataset.cloudId)).filter(Boolean);
   document.getElementById('cloudRefresh').onclick = refresh;
   document.getElementById('cloudSyncSettings').onclick = openSyncPanel;
+  document.getElementById('cloudSelectAll').onclick = (e) => {
+    const boxes = [...document.querySelectorAll('.cloud-row input[type=checkbox]')];
+    const allChecked = boxes.length && boxes.every((b) => b.checked);
+    boxes.forEach((b) => { b.checked = !allChecked; });
+    e.currentTarget.textContent = allChecked ? '全选' : '取消全选';
+  };
   const cloudSearch = document.getElementById('cloudSearch');
   cloudSearch.oninput = () => {
     const kw = cloudSearch.value.trim().toLowerCase();

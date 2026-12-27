@@ -161,19 +161,22 @@ function htmlToParagraphs(html) {
     if (seenImgs.has(img)) return;
     seenImgs.add(img);
     const srcset = (img.getAttribute('srcset') || '').split(',')[0].trim().split(/\s+/)[0];
-    const src = img.getAttribute('src') || img.getAttribute('data-src') || srcset
+    const styleBg = (img.getAttribute('style') || '').match(/url\(['"]?([^'")]+)['"]?\)/);
+    const src = img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data')
+      || img.getAttribute('poster') || srcset
       || img.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
-      || img.getAttribute('xlink:href') || img.getAttribute('href') || '';
+      || img.getAttribute('xlink:href') || img.getAttribute('href')
+      || (styleBg ? styleBg[1] : '') || '';
     if (src) paras.push({ text: `[[IMG:${src}]]`, links: [], anchors: {}, imageSrc: src });
   };
   blocks.forEach((el) => {
     const hasInnerBlock = el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption');
     if (hasInnerBlock) {
       // 容器块（figure/div 包着图片+图注等）：图片不能丢，文字交给内层块
-      el.querySelectorAll('img,image').forEach(pushImg);
+      el.querySelectorAll('img,image,object,embed,input[type=image],video[poster],[style*="background"]').forEach(pushImg);
       return;
     }
-    el.querySelectorAll('img,image').forEach(pushImg);
+    el.querySelectorAll('img,image,object,embed,input[type=image],video[poster],[style*="background"]').forEach(pushImg);
     const p = extractBlock(el);
     if (p.text) {
       // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记；图注单独标记不凸显
@@ -183,7 +186,7 @@ function htmlToParagraphs(html) {
     }
   });
   // 兜底：不在任何块里的图片（如 body 直接放 img/svg）
-  doc.querySelectorAll('img,image').forEach(pushImg);
+  doc.querySelectorAll('img,image,object,embed,input[type=image],video[poster],[style*="background"]').forEach(pushImg);
   if (!paras.length) {
     const t = (doc.body ? doc.body.textContent : '').replace(/[ \t]+/g, ' ').trim();
     if (t) {
@@ -234,10 +237,16 @@ export async function parseEpub(file, onProgress) {
     try { zipIndex[decodeURIComponent(name)] = name; } catch { /* ignore */ }
     zipIndex[name.toLowerCase()] = name;
   });
-  const zipFile = (path) => zip.file(path)
-    || zip.file(zipIndex[path] || '')
-    || zip.file(zipIndex[String(path).toLowerCase()] || '')
-    || null;
+  const zipFile = (path) => {
+    const direct = zip.file(path)
+      || zip.file(zipIndex[path] || '')
+      || zip.file(zipIndex[String(path).toLowerCase()] || '');
+    if (direct) return direct;
+    // 路径对不上时按文件名兜底找（有些 epub 图片引用路径和实际存放不一致）
+    const base = String(path).split('/').pop().toLowerCase();
+    const hit = Object.keys(zipIndex).find((k) => k.split('/').pop() === base);
+    return hit ? zip.file(zipIndex[hit]) : null;
+  };
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) throw new Error('不是有效的 EPUB 文件');
   const container = xmlDoc(await containerFile.async('string'));

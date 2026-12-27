@@ -153,12 +153,33 @@ async function uploadBookContent(book, remoteBooks) {
     if (!data) return;
     body = bufferToBase64(data);
   } else {
+    // 分片上传：大书（几十 MB 的 epub）整本拼一个 JSON 过原生桥会内存溢出闪退，
+    // 改成每片约 1.5MB 逐片 PUT，最后写一份清单指向各分片
     const chapters = await DB.listChapters(book.id);
     if (!chapters.length) return;
-    body = JSON.stringify({
-      version: 1, bookId: book.id,
-      chapters: chapters.map((c) => ({ idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [] })),
-    });
+    const PART_LIMIT = 1500000;
+    let part = [];
+    let partSize = 0;
+    let partIdx = 0;
+    const flush = async () => {
+      if (!part.length) return;
+      const res = await dav('PUT', `books/${book.id}.part${partIdx}.json`,
+        JSON.stringify({ version: 2, bookId: book.id, chapters: part }), 'text/plain; charset=utf-8');
+      if (res.status >= 400) throw new Error(`上传《${book.title}》失败（${res.status}）`);
+      partIdx++;
+      part = [];
+      partSize = 0;
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    for (const c of chapters) {
+      const item = { idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [] };
+      const size = (c.text || '').length + (c.images || []).reduce((n, im) => n + (im.dataUrl || '').length, 0);
+      if (part.length && partSize + size > PART_LIMIT) await flush();
+      part.push(item);
+      partSize += size;
+    }
+    await flush();
+    body = JSON.stringify({ version: 2, bookId: book.id, parts: partIdx });
   }
   const res = await dav('PUT', bookContentPath(book), body, 'text/plain; charset=utf-8');
   if (res.status >= 400) throw new Error(`上传《${book.title}》失败（${res.status}）`);
@@ -176,9 +197,21 @@ async function downloadMissingContent(book) {
     const res = await dav('GET', bookContentPath(book));
     if (res.status === 200 && res.bodyText) {
       const data = JSON.parse(res.bodyText);
-      await DB.putChapters((data.chapters || []).map((c) => ({
+      const put = (list) => DB.putChapters(list.map((c) => ({
         id: `${book.id}:${c.idx}`, bookId: book.id, idx: c.idx, title: c.title, text: c.text, links: c.links || [], images: c.images || [],
       })));
+      if (data.parts) {
+        // 分片格式：逐片下载逐片入库，避免整本进内存
+        for (let i = 0; i < data.parts; i++) {
+          const partRes = await dav('GET', `books/${book.id}.part${i}.json`);
+          if (partRes.status === 200 && partRes.bodyText) {
+            await put(JSON.parse(partRes.bodyText).chapters || []);
+          }
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      } else {
+        await put(data.chapters || []);
+      }
     }
   }
 }
@@ -232,6 +265,8 @@ export function syncNow(onProgress) {
   syncing = (async () => {
     if (!isConfigured()) throw new Error('尚未配置 WebDAV');
     try {
+      state.syncInProgressAt = Date.now();
+      await saveState();
       await ensureRemoteDirs();
       const local = await localSnapshot();
       const res = await dav('GET', 'library.json');
@@ -258,10 +293,12 @@ export function syncNow(onProgress) {
 
       state.lastSyncAt = Date.now();
       state.lastError = '';
+      state.syncInProgressAt = 0;
       await saveState();
       return { books: local.allBooks.length, cloudBooks: merged.books.length };
     } catch (e) {
       state.lastError = e.message || String(e);
+      state.syncInProgressAt = 0;
       await saveState();
       throw e;
     } finally {
@@ -338,6 +375,13 @@ export async function deleteCloudContent(book) {
 // 打开应用/打开书时自动拉取（合并双向），30 秒内不重复
 export function autoSyncOnOpen() {
   if (!isConfigured() || !config.autoSync) return Promise.resolve(false);
+  // 上次同步没跑完就退出了（闪退/被杀）：跳过自动同步，避免每次打开都重试到卡死
+  if (state.syncInProgressAt) {
+    state.syncInProgressAt = 0;
+    state.lastError = '上次同步未完成，已跳过自动同步；可手动点「同步」重试';
+    saveState().catch(() => {});
+    return Promise.resolve(false);
+  }
   if (Date.now() - (state.lastSyncAt || 0) < 30000) return Promise.resolve(false);
   return syncNow().then(() => true).catch(() => false);
 }

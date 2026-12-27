@@ -11,6 +11,13 @@ import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import java.io.OutputStream;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -56,6 +63,61 @@ public class WebDavPlugin extends Plugin {
             .writeTimeout(120, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .build();
+
+    @PluginMethod
+    public void setStatusBarHidden(PluginCall call) {
+        boolean hidden = Boolean.TRUE.equals(call.getBoolean("hidden", Boolean.FALSE));
+        Activity act = getActivity();
+        if (act == null) { call.resolve(); return; }
+        act.runOnUiThread(() -> {
+            Window w = act.getWindow();
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    if (hidden) c.hide(WindowInsets.Type.statusBars());
+                    else c.show(WindowInsets.Type.statusBars());
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                int flags = w.getDecorView().getSystemUiVisibility();
+                if (hidden) flags |= android.view.View.SYSTEM_UI_FLAG_FULLSCREEN;
+                else flags &= ~android.view.View.SYSTEM_UI_FLAG_FULLSCREEN;
+                w.getDecorView().setSystemUiVisibility(flags);
+            }
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void saveImage(PluginCall call) {
+        String dataUrl = call.getString("dataUrl", "");
+        try {
+            String b64 = dataUrl.contains(",") ? dataUrl.substring(dataUrl.indexOf(',') + 1) : dataUrl;
+            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+            String mime = dataUrl.startsWith("data:image/png") ? "image/png" : "image/jpeg";
+            String ext = "image/png".equals(mime) ? "png" : "jpg";
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, "xiaoman-" + System.currentTimeMillis() + "." + ext);
+            values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/XiaomanReader");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            }
+            Uri uri = getContext().getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) { call.reject("无法创建相册文件"); return; }
+            try (OutputStream out = getContext().getContentResolver().openOutputStream(uri)) {
+                out.write(bytes);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.clear();
+                values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                getContext().getContentResolver().update(uri, values, null, null);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("保存图片失败: " + e.getMessage());
+        }
+    }
 
     @PluginMethod
     public void mediaUpdate(PluginCall call) {

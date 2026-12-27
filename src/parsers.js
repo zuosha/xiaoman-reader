@@ -504,5 +504,13 @@ export async function parseEpub(file, onProgress) {
     delete chapter.anchors;
     delete chapter.rawLinks;
   }
+  // 封面/扉页被目录条目安上“第 N 章”时改回本名
+  for (const ch of chapters) {
+    const textLen = (ch.text || '').replace(/\[\[IMG:[^\]]+\]\]/g, '').trim().length;
+    if (/^第\s*\d+\s*章$/.test(ch.title || '') && textLen < 40) {
+      const firstLine = (ch.text || '').split('\n').map((x) => x.trim()).find((x) => x && !x.startsWith('[['));
+      ch.title = (ch.images && Object.keys(ch.images).length) ? '封面' : (firstLine || '扉页');
+    }
+  }
   return { title, author, format: 'epub', cover, chapters };
 }

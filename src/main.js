@@ -180,6 +180,7 @@ let shelfGroup = '';
 let shelfTab = 'shelf'; // 'shelf' | 'cloud' 底部并列页签
 
 async function renderShelf() {
+  setStatusBarHidden(false);
   const sortMode = settings.shelfSort || 'recentRead';
   const sorters = {
     recentRead: (a, b) => (b.lastReadAt || b.createdAt) - (a.lastReadAt || a.createdAt),
@@ -514,6 +515,7 @@ function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
     <div class="book-card ${shelfBatch.on && shelfBatch.selected.has(b.id) ? 'batch-sel' : ''}" data-id="${b.id}" data-search="${esc((b.title + ' ' + (b.author || '')).toLowerCase())}">
       <div class="cover-wrap">
         ${coverHtml(b)}
+        ${b.pinned ? '<span class="pin-badge" title="已置顶">📌</span>' : ''}
         ${shelfBatch.on
           ? `<span class="batch-check">${shelfBatch.selected.has(b.id) ? '✓' : ''}</span>`
           : '<button class="book-menu-btn" title="更多" aria-label="更多操作">⋮</button>'}
@@ -891,7 +893,11 @@ async function pdfToc(doc) {
   return Array.from({ length: doc.numPages }, (_, i) => ({ idx: i, title: `第 ${i + 1} 页` }));
 }
 
+function setStatusBarHidden(hidden) {
+  if (Capacitor.isNativePlatform()) NativeBridge.setStatusBarHidden({ hidden }).catch(() => {});
+}
 function renderReaderShell() {
+  setStatusBarHidden(true);
   const isPdf = R.book.format === 'pdf';
   R.barsHidden = false;
   app.innerHTML = `
@@ -1072,13 +1078,17 @@ function updateChrome() {
       const totalPages = Math.max(1, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
       const before = counts.slice(0, R.chapterIdx).reduce((n, x) => n + x, 0);
       let cur = Math.max(1, Math.round(currentPercent() * totalPages));
-      // 同一本书连续翻页页码不倒退（估算口径在章节间不一致时会跳）
-      if (R._lastPageNum && R._lastPageNum.bookId === R.book.id
-          && R._lastPageNum.chapter <= R.chapterIdx && cur < R._lastPageNum.cur
-          && R._lastPageNum.cur - cur < totalPages * 0.2) {
-        cur = R._lastPageNum.cur;
+      // 页码随翻页方向至少变化 1，且不倒退/不乱跳
+      const last = R._lastPageNum;
+      if (last && last.bookId === R.book.id) {
+        const posNow = R.chapterIdx * 100000 + R.pageIdx;
+        const posLast = last.chapter * 100000 + (last.page || 0);
+        if (posNow > posLast && cur <= last.cur) cur = last.cur + 1;
+        else if (posNow < posLast && cur >= last.cur) cur = last.cur - 1;
+        else if (posNow === posLast) cur = last.cur;
       }
-      R._lastPageNum = { bookId: R.book.id, chapter: R.chapterIdx, cur };
+      cur = clamp(cur, 1, totalPages);
+      R._lastPageNum = { bookId: R.book.id, chapter: R.chapterIdx, page: R.pageIdx, cur };
       pageNum.textContent = `${clamp(cur, 1, totalPages)}/${totalPages}`;
     }
   }
@@ -1311,7 +1321,7 @@ function paginate(segments, extraReserve = 0) {
   // 底部再留一点余量：安卓导航栏/手势条可能盖住 WebView 底部一截。
   // 注意把测量高度本身缩掉预留量：scrollHeight 最小等于 clientHeight，
   // 若只在比较时减预留，连空内容都会判定放不下（一页一段事故）
-  const reserve = 6 + extraReserve;
+  const reserve = Math.ceil(settings.fontSize * settings.lineHeight * 0.45) + 6 + extraReserve;
   const availH = measure.clientHeight - reserve;
   measure.style.height = `${availH}px`;
   const htmlCache = new Map();
@@ -1463,6 +1473,32 @@ function renderBasePage() {
   bindMarkClicks(page);
 }
 
+function openImageViewer(src) {
+  document.querySelector('.img-viewer')?.remove();
+  const v = document.createElement('div');
+  v.className = 'img-viewer';
+  v.innerHTML = `<img src="${src}" alt="图片"><div class="img-viewer-tip">长按保存图片 · 点空白关闭</div>`;
+  document.body.appendChild(v);
+  const img = v.querySelector('img');
+  let timer = null;
+  img.addEventListener('pointerdown', () => {
+    timer = setTimeout(async () => {
+      try {
+        if (Capacitor.isNativePlatform()) {
+          await NativeBridge.saveImage({ dataUrl: src });
+          toast('图片已保存到相册');
+        } else {
+          const a = document.createElement('a');
+          a.href = src; a.download = 'xiaoman-image.jpg'; a.click();
+          toast('图片已保存');
+        }
+      } catch (err) { toast(`保存失败：${err.message || err}`); }
+    }, 550);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
+    img.addEventListener(ev, () => clearTimeout(timer)));
+  v.onclick = (e) => { if (e.target === v) v.remove(); };
+}
 function bindMarkClicks(root) {
   root.querySelectorAll('mark.hl').forEach((m) => {
     m.onclick = (e) => {
@@ -1470,6 +1506,9 @@ function bindMarkClicks(root) {
       const h = R.highlights.find((x) => x.id === m.dataset.hl);
       if (h) showMarkEditor(h, m.getBoundingClientRect());
     };
+  });
+  root.querySelectorAll('img.book-img').forEach((img) => {
+    img.onclick = (e) => { e.stopPropagation(); openImageViewer(img.src); };
   });
   root.querySelectorAll('a.fn-link').forEach((a) => {
     a.onclick = (e) => {
@@ -1607,9 +1646,11 @@ async function ttsPlayCurrent() {
         });
         TTS.currentUtterance = utteranceId;
       } catch (err) {
-        toast(`系统语音不可用：${err.message || err}`);
-        TTS.playing = false;
-        updateTtsPanel();
+        // 系统语音也不可用时切回 Edge 重试，不要停在原地
+        TTS.useSystem = false;
+        TTS.edgeFails = 0;
+        toast('系统语音不可用，切回在线语音重试');
+        setTimeout(() => { if (TTS.playing) ttsPlayCurrent(); }, 800);
       }
       return;
     }
@@ -1628,12 +1669,20 @@ async function ttsPlayCurrent() {
     TTS.audio.src = url;
     TTS.audio.onended = () => { if (generation === TTS.generation && TTS.playing) ttsAdvance(1); };
     TTS.audio.onerror = () => { if (generation === TTS.generation && TTS.playing) ttsAdvance(1); };
+    TTS.edgeFails = 0;
     if (TTS.playing) await TTS.audio.play();
   } catch (err) {
     if (generation !== TTS.generation) return;
-    console.warn('Edge TTS failed, fallback to system voice', err);
+    console.warn('Edge TTS failed', err);
+    TTS.edgeFails = (TTS.edgeFails || 0) + 1;
+    if (TTS.edgeFails < 3) {
+      // 先重试在线语音（偶发断连很常见），别一失败就切系统语音
+      setTimeout(() => { if (TTS.playing && generation === TTS.generation) ttsPlayCurrent(); }, 1000 * TTS.edgeFails);
+      return;
+    }
+    TTS.edgeFails = 0;
     TTS.useSystem = true;
-    toast('Edge 语音连接失败，已切换系统语音');
+    toast('在线语音连接失败，已切换系统语音');
     ttsPlayCurrent();
   }
 }
@@ -1655,6 +1704,7 @@ async function ttsNextChapter() {
     TTS.sentences = splitSentences(TTS.chapterIdx);
   }
   TTS.idx = 0;
+  TTS.useSystem = false; TTS.edgeFails = 0; // 每章优先在线语音
   renderTtsPlayer();
   updateMediaNotification();
   if (TTS.playing) ttsPlayCurrent();
@@ -2067,10 +2117,11 @@ function makePageEl(pos) {
 // 建立翻页图层，返回 setProgress(p) 与 cleanup；p=0 当前页，p=1 目标页
 function setupFlip(dir, pos) {
   const mode = settings.flipMode;
-  basePageEl?.querySelectorAll('.bookmark-ribbon').forEach((n) => { n.style.visibility = 'hidden'; });
   const layer = document.createElement('div');
   layer.className = `flip-layer ${mode}`;
   const currentHtml = basePageEl.innerHTML;
+  // 先取克隆 HTML 再隐藏底层缎带，否则克隆页的缎带也被隐藏、翻页时缎带不跟书页动
+  basePageEl?.querySelectorAll('.bookmark-ribbon').forEach((n) => { n.style.visibility = 'hidden'; });
   const cloneCurrent = () => {
     const p = document.createElement('div');
     p.className = 'page';
@@ -2308,7 +2359,11 @@ function bindGestures(el) {
       }
       return;
     }
-    if (R.customSel) return; // 选字状态下拖动不翻页（拖手柄/扩展选区走各自逻辑）
+    if (R.customSel) {
+      // 横向滑动明显时取消选中并继续翻页；小幅移动不处理
+      if (Math.abs(e.clientX - startX) > 28 && Math.abs(e.clientX - startX) > Math.abs(e.clientY - startY)) clearCustomSel();
+      else return;
+    }
     if (!R.book || R.flipping || preparing) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
@@ -2338,8 +2393,8 @@ function bindGestures(el) {
     if (!R.book) return;
     if (selExtending) { selExtending = false; showCustomSel(); return; }
     if (R.customSel && !dragging) {
-      // 选字状态下点按正文 = 取消选中（不翻页）
-      if (!moved) clearCustomSel();
+      // 选字状态下点按正文 = 取消选中（不翻页，容忍轻微抖动）
+      clearCustomSel();
       return;
     }
     if (dragging && dragFlip) {
@@ -2453,7 +2508,7 @@ async function startTtsFrom(offset) {
   ttsPlayCurrent();
 }
 
-function showSelToolbar(rangeInfo) {
+function showSelToolbar(rangeInfo, keepHlRow = false) {
   hideSelToolbar();
   const el = document.createElement('div');
   el.className = 'sel-toolbar';
@@ -2464,10 +2519,8 @@ function showSelToolbar(rangeInfo) {
       <button data-act="copy"><span>⧉</span>复制</button>
       <button data-act="highlight"><span>✎</span>划线</button>
       <button data-act="note"><span>✏</span>批注</button>
-      <button data-act="search"><span>🔍</span>搜索</button>
-      <button data-act="share"><span>↗</span>分享</button>
     </div>
-    <div class="row">${Object.entries(COLORS).map(([key, c]) =>
+    <div class="row hl-row" ${keepHlRow ? '' : 'hidden'}>${Object.entries(COLORS).map(([key, c]) =>
       `<button class="color-dot ${settings.hlColor === key ? 'sel' : ''}" data-color="${key}" title="${c.name}色" style="background:${c.solid}"></button>`).join('')}
       ${Object.entries(HL_STYLES).map(([key, name]) =>
       `<button class="chip ${settings.hlStyle === key ? 'sel' : ''}" data-style="${key}">${name}</button>`).join('')}
@@ -2486,7 +2539,7 @@ function showSelToolbar(rangeInfo) {
     chip.onclick = async () => {
       settings.hlStyle = chip.dataset.style;
       await saveSettings();
-      showSelToolbar(rangeInfo);
+      showSelToolbar(rangeInfo, true);
     };
   });
   el.querySelector('[data-act="copy"]').onclick = async () => {
@@ -2495,17 +2548,10 @@ function showSelToolbar(rangeInfo) {
     hideSelToolbar();
     R.customSel = null; document.querySelectorAll('.sel-handle').forEach((n) => n.remove());
   };
-  el.querySelector('[data-act="highlight"]').onclick = () => addHighlight(rangeInfo, '');
-  el.querySelector('[data-act="search"]').onclick = () => {
-    window.open(`https://www.baidu.com/s?wd=${encodeURIComponent(rangeInfo.text.slice(0, 100))}`, '_blank');
-    clearCustomSel(); hideSelToolbar();
-  };
-  el.querySelector('[data-act="share"]').onclick = async () => {
-    try {
-      if (navigator.share) await navigator.share({ text: rangeInfo.text });
-      else { await navigator.clipboard.writeText(rangeInfo.text); toast('已复制，可粘贴分享'); }
-    } catch { /* 用户取消 */ }
-    clearCustomSel(); hideSelToolbar();
+  el.querySelector('[data-act="highlight"]').onclick = () => {
+    const row = el.querySelector('.hl-row');
+    row.hidden = !row.hidden;
+    positionToolbar(el, rangeInfo.rect);
   };
   el.querySelector('[data-act="listen"]').onclick = async () => {
     clearCustomSel(); hideSelToolbar();
@@ -2653,8 +2699,10 @@ function showCustomSel(light = false) {
   [['start', first.left, first.top], ['end', last.right, last.bottom]].forEach(([which, x, y]) => {
     const h = document.createElement('div');
     h.className = `sel-handle ${which}`;
-    h.style.left = which === 'start' ? `${x - 24}px` : `${x - 2}px`;
-    h.style.top = which === 'start' ? `${y - 24}px` : `${y - 2}px`;
+    const lineH = Math.max(18, settings.fontSize * settings.lineHeight);
+    h.style.height = `${lineH}px`;
+    h.style.left = `${x - 1}px`;
+    h.style.top = which === 'start' ? `${y}px` : `${y - lineH}px`;
     h.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       // 拖动监听挂 window：showCustomSel 会重建手柄，挂手柄自身拖两下就断
@@ -2723,6 +2771,7 @@ async function addBookmark(quick = false) {
       toast('书签已删除');
     }
     updateChrome();
+    if (R.book.format !== 'pdf') renderBasePage();
     return;
   }
   const note = quick ? '' : await promptDialog('书签备注', '', '可留空');
@@ -2738,6 +2787,7 @@ async function addBookmark(quick = false) {
   R.bookmarks.push(b);
   toast('书签已添加');
   updateChrome();
+  if (!isPdf) renderBasePage();
 }
 
 // ---------- 抽屉：目录 / 标记 ----------

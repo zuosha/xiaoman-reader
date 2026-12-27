@@ -384,3 +384,12 @@ img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 .toc-cur-meta { display: flex; justify-content: space-between; font-size: 14px; font-weight: 400; opacity: .8; margin-top: 6px; }
 .toc-note-tag { display: inline-block; font-size: 12px; font-weight: 700; color: #a63d2a; background: rgba(166,61,42,.12); border-radius: 5px; padding: 2px 7px; margin-right: 8px; }
 .toc-note-sub { display: block; font-size: 13px; opacity: .6; margin-top: 5px; }
+
+/* ---------- v0.1.27 书架网格防撑爆 ---------- */
+.book-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.book-card { min-width: 0; }
+.book-cover { width: 100%; }
+.book-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 640px) {
+  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

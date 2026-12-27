@@ -1264,9 +1264,12 @@ function paginate(segments, extraReserve = 0) {
   measure.className = 'page-inner';
   measurePage.appendChild(measure);
   stageEl.appendChild(measurePage);
-  const availH = measure.clientHeight;
-  // 底部再留一点余量：安卓导航栏/手势条可能盖住 WebView 底部一截
+  // 底部再留一点余量：安卓导航栏/手势条可能盖住 WebView 底部一截。
+  // 注意把测量高度本身缩掉预留量：scrollHeight 最小等于 clientHeight，
+  // 若只在比较时减预留，连空内容都会判定放不下（一页一段事故）
   const reserve = 12 + extraReserve;
+  const availH = measure.clientHeight - reserve;
+  measure.style.height = `${availH}px`;
   const htmlCache = new Map();
   const htmlOf = (seg) => {
     if (!htmlCache.has(seg)) htmlCache.set(seg, segmentHtml(seg));
@@ -1274,7 +1277,7 @@ function paginate(segments, extraReserve = 0) {
   };
   const fitsHtml = (html) => {
     measure.innerHTML = html;
-    return measure.scrollHeight <= availH - reserve;
+    return measure.scrollHeight <= availH;
   };
   const splitToFit = (baseHtml, seg) => {
     if ((seg.kind !== 'para' && seg.kind !== 'heading' && seg.kind !== 'caption') || seg.text.length < 2) return null;

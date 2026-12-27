@@ -1059,8 +1059,11 @@ function updateChrome() {
     } else {
       const counts = R.book.chapterWordCounts || [];
       const chapterWords = counts[R.chapterIdx] || (R.fullText || '').length || 1;
-      const charsPerPage = Math.max(1, chapterWords / Math.max(1, R.pages.length));
-      const totalPages = Math.max(R.pages.length, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
+      // 每页字数按屏幕容量估算（与当前章长短无关，总页数不跳）
+      const lines = Math.max(5, Math.floor((window.innerHeight - 120) / (settings.fontSize * settings.lineHeight)));
+      const charsPerLine = Math.max(8, Math.floor((window.innerWidth - 52) / settings.fontSize));
+      const charsPerPage = Math.max(50, Math.round(lines * charsPerLine * 0.92));
+      const totalPages = Math.max(1, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
       const before = counts.slice(0, R.chapterIdx).reduce((n, x) => n + x, 0);
       const cur = counts.length
         ? Math.round((before + chapterWords * ((R.pageIdx + 1) / Math.max(1, R.pages.length))) / charsPerPage)
@@ -1125,7 +1128,11 @@ function chapterSegments(title, text) {
     } else if (para.startsWith('[[H]]')) {
       const hText = para.slice(5);
       const isCap = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(hText.trim());
-      segments.push({ text: hText, start: offset + 5, kind: isCap ? 'caption' : 'heading', first: true, end: true });
+      if (!checkedFirstPara && hText.trim() && normalizeTitle(hText) === normalizeTitle(title)) {
+        segments.push({ text: para, start: offset, kind: 'hidden' }); // 首段标题与章标题重复，隐藏
+      } else {
+        segments.push({ text: hText, start: offset + 5, kind: isCap ? 'caption' : 'heading', first: true, end: true });
+      }
       checkedFirstPara = true;
     } else if (imgMatch) {
       segments.push({ text: para, start: offset, kind: 'img', imgId: imgMatch[1] });
@@ -1138,9 +1145,9 @@ function chapterSegments(title, text) {
       const t = para.trim();
       // 旧书没打标题标记：短、无句末标点的段落多半是小标题（仅 epub）
       const isCaption = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(t);
-      const looksHeading = R.book && R.book.format === 'epub' && t.length >= 2 && t.length <= 26
+      const looksHeading = R.book && R.book.format === 'epub' && t.length >= 2 && t.length <= 18
         && !isCaption
-        && !/[。！？；：，、.!?;:…]$/.test(t) && !/^[“"‘'（(]/.test(t) && checkedFirstPara;
+        && !/[。！？；：，、.!?;:…]/.test(t) && !/^[“"‘'（(]/.test(t) && checkedFirstPara;
       if (t) checkedFirstPara = true;
       segments.push({ text: para, start: offset, kind: isCaption ? 'caption' : looksHeading ? 'heading' : 'para', first: true, end: true });
     }
@@ -1303,6 +1310,8 @@ function paginate(segments, extraReserve = 0) {
       else hi = mid - 1;
     }
     if (lo < 1) return null;
+    // 尾巴太短（比如只剩一个句号去下一页）：把拆分点提前，让下一页至少带一小截
+    if (seg.text.length - lo < 12 && lo > 12) lo = seg.text.length - 12;
     return [
       { ...seg, text: seg.text.slice(0, lo), end: false },
       { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: false },
@@ -2164,7 +2173,11 @@ function bindGestures(el) {
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
     activePointers.add(e.pointerId);
-    if (activePointers.size > 1) { clearTimeout(longPressTimer); return; } // 多指不选字，只有单指长按才选
+    if (activePointers.size > 1) {
+      clearTimeout(longPressTimer);
+      dragging = false; dragFlip = null; dragPos = null; moved = true; // 多指手势作废本次触摸
+      return;
+    } // 多指不选字，只有单指长按才选
     startX = e.clientX; startY = e.clientY; startT = performance.now();
     dragging = false; moved = false; dragDir = 0; dragPos = null; dragFlip = null;
     selExtending = false;
@@ -2178,6 +2191,12 @@ function bindGestures(el) {
     }
   });
   el.addEventListener('contextmenu', (e) => e.preventDefault());
+  el.addEventListener('pointercancel', (e) => {
+    activePointers.delete(e.pointerId);
+    clearTimeout(longPressTimer);
+    moved = true; // 翻页图层清理交给下面已有的 pointercancel
+  });
+  window.addEventListener('blur', () => activePointers.clear());
 
   el.addEventListener('pointermove', async (e) => {
     if (selExtending && R.customSel) {
@@ -2230,7 +2249,7 @@ function bindGestures(el) {
       const flip = dragFlip;
       const pos = dragPos;
       dragging = false; dragFlip = null; dragPos = null;
-      if (commit) { dismissLinkBack(); setBarsHidden(true); }
+      if (commit) { dismissLinkBack(); setBarsHidden(true); updateBookmarkRibbon(pos.chapterIdx, pos.pageIdx); }
       R.flipping = true;
       animateFlip(flip, flip.progress || 0, commit ? 1 : 0, () => {
         flip.cleanup();

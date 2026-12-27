@@ -95,7 +95,7 @@ function tagText(doc, names) {
   return '';
 }
 function resolvePath(baseDir, href) {
-  const clean = decodeURIComponent(href.split('#')[0]);
+  const clean = decodeURIComponent(href.split('#')[0].split('?')[0]);
   const parts = (baseDir ? baseDir.split('/') : []).concat(clean.split('/'));
   const out = [];
   for (const p of parts) {
@@ -268,8 +268,10 @@ export async function parseEpub(file, onProgress) {
     };
   });
 
-  // 目录标题：优先 nav，其次 ncx
+  // 目录标题：优先 nav，其次 ncx；同时保留带锚点的有序目录条目，
+  // 多章塞在同一个 spine 文件里时靠锚点拆章（否则目录只认到文件级）
   const tocTitles = {};
+  const tocEntries = [];
   const navItem = Object.values(manifest).find((m) => m.properties.includes('nav'));
   if (navItem) {
     const navPath = resolvePath(opfDir, navItem.href);
@@ -277,14 +279,16 @@ export async function parseEpub(file, onProgress) {
     if (navFile) {
       const navDoc = new DOMParser().parseFromString(await navFile.async('string'), 'text/html');
       navDoc.querySelectorAll('a[href]').forEach((a) => {
-        const p = resolvePath(navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/')) : '', a.getAttribute('href'));
+        const href = a.getAttribute('href') || '';
+        const p = resolvePath(navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/')) : '', href);
         const t = a.textContent.replace(/\s+/g, ' ').trim();
         if (t && !tocTitles[p]) tocTitles[p] = t;
+        if (t) tocEntries.push({ title: t, path: p, anchor: href.includes('#') ? decodeURIComponent(href.split('#')[1]) : '' });
       });
     }
   }
   const ncxItem = Object.values(manifest).find((m) => m.mediaType.includes('ncx'));
-  if (ncxItem && !Object.keys(tocTitles).length) {
+  if (ncxItem && !tocEntries.length) {
     const ncxPath = resolvePath(opfDir, ncxItem.href);
     const ncxFile = zip.file(ncxPath);
     if (ncxFile) {
@@ -293,9 +297,11 @@ export async function parseEpub(file, onProgress) {
         const label = np.getElementsByTagName('text')[0];
         const content = np.getElementsByTagName('content')[0];
         if (label && content) {
-          const p = resolvePath(ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/')) : '', content.getAttribute('src') || '');
+          const src = content.getAttribute('src') || '';
+          const p = resolvePath(ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/')) : '', src);
           const t = label.textContent.trim();
           if (t && !tocTitles[p]) tocTitles[p] = t;
+          if (t) tocEntries.push({ title: t, path: p, anchor: src.includes('#') ? decodeURIComponent(src.split('#')[1]) : '' });
         }
       });
     }
@@ -367,8 +373,10 @@ export async function parseEpub(file, onProgress) {
         const id = src.startsWith('data:') ? `img${images.length}` : imageIds[resolvePath(chapterDir, src)];
         images.push({ id, data: dataUrl });
         resolvedParas.push({ ...p, text: `[[IMG:${id}]]` });
+      } else if (!/^https?:/i.test(src)) {
+        // 取不到也留个占位标记，阅读时显示 [图片]，方便定位是哪张丢了
+        resolvedParas.push({ ...p, text: '[[IMG:missing]]' });
       }
-      // 取不到的图片段直接丢弃，不留标记
     }
     paras = resolvedParas;
     const firstPlain = paras[0] ? paras[0].text.replace(/^\[\[H\]\]/, '') : '';
@@ -397,7 +405,19 @@ export async function parseEpub(file, onProgress) {
     // 一个 spine 文件里塞了多章（第一篇/第1集/第001章 这类标题在正文里）时按标题拆开，
     // 否则目录只认到文件级、章节标题全埋在正文里
     const parts = [{ title: chapterTitle, paras: [] }];
+    const fileToc = tocEntries.filter((e) => e.path === path);
+    let tocIdx = 0;
     for (const p of paras) {
+      // 目录锚点命中：从这一段起是新的一章
+      while (tocIdx < fileToc.length) {
+        const entry = fileToc[tocIdx];
+        const hit = (entry.anchor && p.anchors && entry.anchor in p.anchors)
+          || (!entry.anchor && tocIdx > 0 && p.text.replace(/^\[\[H\]\]/, '').trim() === entry.title);
+        if (!hit) break;
+        tocIdx++;
+        if (parts[parts.length - 1].paras.length) parts.push({ title: entry.title, paras: [] });
+        else parts[parts.length - 1].title = entry.title;
+      }
       const plain = p.text.replace(/^\[\[H\]\]/, '');
       if (p.text.startsWith('[[H]]') && isChapterTitleLine(plain)
           && (parts[parts.length - 1].paras.length || parts.length > 1)) {

@@ -409,3 +409,7 @@ img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 .toc-thumb { position: absolute; right: 2px; width: 8px; height: 64px; border-radius: 4px; background: rgba(127,127,127,.55); touch-action: none; cursor: grab; }
 .toc-thumb::after { content: ''; position: absolute; inset: -6px -10px; }
 .progress-modal { z-index: 200; }
+
+/* ---------- v0.1.30 ---------- */
+.sub-heading { font-size: 1.02em; font-weight: 600; }
+.bookmark-ribbon { transition: none; }

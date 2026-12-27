@@ -332,8 +332,10 @@ export async function parseEpub(file, onProgress) {
   }
 
   const spine = Array.from(opf.getElementsByTagName('itemref'))
-    .map((ref) => manifest[ref.getAttribute('idref')])
-    .filter((m) => m && /html|xml/.test(m.mediaType));
+    .map((ref) => ({ ...manifest[ref.getAttribute('idref')], linear: ref.getAttribute('linear') }))
+    .filter((m) => m && /html|xml/.test(m.mediaType)
+      && m.linear !== 'no' // 总目录等非线性页不进正文
+      && !m.properties.includes('nav')); // 目录文件本身不进正文
   const chapters = [];
   const pathToChapter = {};
   const imageCache = {};
@@ -483,10 +485,15 @@ export async function parseEpub(file, onProgress) {
       if (fragRaw) {
         let frag = fragRaw;
         try { frag = decodeURIComponent(fragRaw); } catch { /* 用原样 */ }
-        const anchors = chapters[targetChapter].anchors;
-        if (frag in anchors) targetOffset = anchors[frag];
-        else if (fragRaw in anchors) targetOffset = anchors[fragRaw];
-        else continue;
+        // 锚点可能在同一文件拆出的后面几章里，逐章找
+        const targetPath = chapters[targetChapter].path;
+        let found = false;
+        for (let ci = targetChapter; ci < chapters.length && chapters[ci].path === targetPath; ci++) {
+          const anchors = chapters[ci].anchors;
+          if (frag in anchors) { targetChapter = ci; targetOffset = anchors[frag]; found = true; break; }
+          if (fragRaw in anchors) { targetChapter = ci; targetOffset = anchors[fragRaw]; found = true; break; }
+        }
+        if (!found) targetOffset = 0; // 锚点找不到也跳到该章开头，不丢链接
       }
       links.push({ start: l.start, end: l.end, targetChapter, targetOffset });
     }

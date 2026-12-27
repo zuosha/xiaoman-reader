@@ -1000,7 +1000,7 @@ async function closeReader() {
   // 听书不中断：收起全屏播放页，保留悬浮条+通知栏控制，退出书籍继续播
   if (TTS.active) {
     TTS.detached = true;
-    TTS.bookId = R.book.id; TTS.bookTitle = R.book.title; TTS.toc = R.toc;
+    TTS.bookId = R.book.id; TTS.bookTitle = R.book.title; TTS.toc = R.toc; TTS.cover = R.book.cover || '';
     document.getElementById('ttsPlayer')?.remove();
     showTtsFloat();
   }
@@ -1071,9 +1071,14 @@ function updateChrome() {
       const charsPerPage = Math.max(50, Math.round(lines * charsPerLine * 0.92));
       const totalPages = Math.max(1, Math.round((R.book.wordCount || chapterWords) / charsPerPage));
       const before = counts.slice(0, R.chapterIdx).reduce((n, x) => n + x, 0);
-      const cur = counts.length
-        ? Math.round(before / charsPerPage) + R.pageIdx + 1
-        : Math.round(currentPercent() * totalPages);
+      let cur = Math.max(1, Math.round(currentPercent() * totalPages));
+      // 同一本书连续翻页页码不倒退（估算口径在章节间不一致时会跳）
+      if (R._lastPageNum && R._lastPageNum.bookId === R.book.id
+          && R._lastPageNum.chapter <= R.chapterIdx && cur < R._lastPageNum.cur
+          && R._lastPageNum.cur - cur < totalPages * 0.2) {
+        cur = R._lastPageNum.cur;
+      }
+      R._lastPageNum = { bookId: R.book.id, chapter: R.chapterIdx, cur };
       pageNum.textContent = `${clamp(cur, 1, totalPages)}/${totalPages}`;
     }
   }
@@ -1151,7 +1156,8 @@ function chapterSegments(title, text) {
       const t = para.trim();
       // 旧书没打标题标记：短、无句末标点的段落多半是小标题（仅 epub）
       const isCaption = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(t);
-      const looksHeading = R.book && R.book.format === 'epub' && t.length >= 2 && t.length <= 18
+      const wholeLink = (R.chapterLinks[R.chapterIdx] || []).some((l) => l.start <= offset && l.end >= offset + para.length);
+      const looksHeading = !wholeLink && R.book && R.book.format === 'epub' && t.length >= 2 && t.length <= 18
         && !isCaption
         && !/[。！？；：，、.!?;:…]/.test(t) && !/^[“"‘'（(]/.test(t) && checkedFirstPara;
       if (t) checkedFirstPara = true;
@@ -1276,7 +1282,10 @@ function segmentHtml(seg) {
   if (seg.kind === 'title') return `<div class="chapter-title" data-start="${seg.start}">${html}</div>`;
   if (seg.kind === 'heading') return `<div class="sub-heading" data-start="${seg.start}">${html}</div>`;
   if (seg.kind === 'caption') return `<div class="fig-caption" data-start="${seg.start}">${html}</div>`;
-  const cls = [seg.first ? '' : 'no-indent', seg.end === false ? 'cont' : ''].filter(Boolean).join(' ');
+  const cpl = Math.max(8, Math.floor((window.innerWidth - 52) / settings.fontSize));
+  const lastLine = seg.text.length % cpl || cpl;
+  const justifyLast = seg.end === false && lastLine / cpl > 0.55;
+  const cls = [seg.first ? '' : 'no-indent', seg.end === false ? 'cont' : '', justifyLast ? 'justify-last' : ''].filter(Boolean).join(' ');
   return `<p class="${cls}" data-start="${seg.start}">${html}</p>`;
 }
 
@@ -1799,9 +1808,9 @@ function showTtsFloat() {
   el.className = 'tts-float';
   el.id = 'ttsFloat';
   el.innerHTML = `
-    ${R.book.cover
-      ? `<img class="tts-float-cover" src="${R.book.cover}" alt="" />`
-      : `<span class="tts-float-cover generated" style="background:${coverColor(R.book.title)}">${esc(R.book.title.slice(0, 1))}</span>`}
+    ${(R.book && R.book.cover) || TTS.cover
+      ? `<img class="tts-float-cover" src="${(R.book && R.book.cover) || TTS.cover}" alt="" />`
+      : `<span class="tts-float-cover generated" style="background:${coverColor(TTS.bookTitle || '书')}">${esc((TTS.bookTitle || '书').slice(0, 1))}</span>`}
     <button id="ttsFloatPlay" title="播放/暂停">▶</button>
     <button id="ttsFloatClose" title="关闭听书">✕</button>`;
   document.body.appendChild(el);
@@ -1811,6 +1820,27 @@ function showTtsFloat() {
   };
   el.querySelector('#ttsFloatPlay').onclick = toggleTtsPlay;
   el.querySelector('#ttsFloatClose').onclick = stopTts;
+  // 可拖动，松手贴左/右边
+  let drag = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    const r = el.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    drag.moved = true;
+    el.style.left = `${clamp(e.clientX - drag.dx, 0, window.innerWidth - el.offsetWidth)}px`;
+    el.style.top = `${clamp(e.clientY - drag.dy, 40, window.innerHeight - el.offsetHeight - 20)}px`;
+    el.style.right = 'auto'; el.style.bottom = 'auto';
+  });
+  el.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const r = el.getBoundingClientRect();
+    el.style.left = r.left + r.width / 2 < window.innerWidth / 2 ? '8px' : `${window.innerWidth - r.width - 8}px`;
+    drag = null;
+  });
   updateTtsPanel();
 }
 
@@ -2037,6 +2067,7 @@ function makePageEl(pos) {
 // 建立翻页图层，返回 setProgress(p) 与 cleanup；p=0 当前页，p=1 目标页
 function setupFlip(dir, pos) {
   const mode = settings.flipMode;
+  basePageEl?.querySelectorAll('.bookmark-ribbon').forEach((n) => { n.style.visibility = 'hidden'; });
   const layer = document.createElement('div');
   layer.className = `flip-layer ${mode}`;
   const currentHtml = basePageEl.innerHTML;
@@ -2142,6 +2173,7 @@ function renderBasePageKeepLayer(layer) {
   if (layer) stageEl.appendChild(layer);
 }
 function restorePreview() {
+  basePageEl?.querySelectorAll('.bookmark-ribbon').forEach((n) => { n.style.visibility = ''; });
   if (!previewBackup) return;
   R.chapterIdx = previewBackup.chapterIdx;
   R.pageIdx = previewBackup.pageIdx;
@@ -2337,7 +2369,8 @@ function bindGestures(el) {
       return;
     }
     if (moved) { dismissLinkBack(); return; }
-    // 点按：左右翻页，中间开关工具栏（有选字时不处理）
+    if (R.customSel) { clearCustomSel(); hideSelToolbar(); return; } // 点空白取消选中
+    // 点按：左右翻页，中间开关工具栏
     if (window.getSelection && !window.getSelection().isCollapsed) return;
     if (e.target.closest('mark.hl, a.fn-link')) return;
     dismissLinkBack();
@@ -2405,19 +2438,39 @@ function hideSelToolbar() {
   selToolbarEl = null;
 }
 
+async function startTtsFrom(offset) {
+  if (!R.book || R.book.format === 'pdf') return;
+  TTS.detached = false;
+  TTS.chapterIdx = R.chapterIdx;
+  TTS.sentences = splitSentences(R.chapterIdx);
+  const idx = TTS.sentences.findIndex((s) => offset >= s.start && offset < s.end);
+  TTS.idx = idx >= 0 ? idx : 0;
+  TTS.active = true;
+  TTS.playing = true;
+  TTS.generation++;
+  showTtsFloat();
+  updateMediaNotification();
+  ttsPlayCurrent();
+}
+
 function showSelToolbar(rangeInfo) {
   hideSelToolbar();
   const el = document.createElement('div');
   el.className = 'sel-toolbar';
+  el.classList.add('tomato');
   el.innerHTML = `
+    <div class="row actions">
+      <button data-act="listen"><span>🎧</span>从本段听</button>
+      <button data-act="copy"><span>⧉</span>复制</button>
+      <button data-act="highlight"><span>✎</span>划线</button>
+      <button data-act="note"><span>✏</span>批注</button>
+      <button data-act="search"><span>🔍</span>搜索</button>
+      <button data-act="share"><span>↗</span>分享</button>
+    </div>
     <div class="row">${Object.entries(COLORS).map(([key, c]) =>
       `<button class="color-dot ${settings.hlColor === key ? 'sel' : ''}" data-color="${key}" title="${c.name}色" style="background:${c.solid}"></button>`).join('')}
-    </div>
-    <div class="row">${Object.entries(HL_STYLES).map(([key, name]) =>
+      ${Object.entries(HL_STYLES).map(([key, name]) =>
       `<button class="chip ${settings.hlStyle === key ? 'sel' : ''}" data-style="${key}">${name}</button>`).join('')}
-      <button class="chip" data-act="copy">复制</button>
-      <button class="chip" data-act="note">批注</button>
-      <button class="chip" data-act="cancel">取消</button>
     </div>`;
   document.body.appendChild(el);
   positionToolbar(el, rangeInfo.rect);
@@ -2442,8 +2495,22 @@ function showSelToolbar(rangeInfo) {
     hideSelToolbar();
     R.customSel = null; document.querySelectorAll('.sel-handle').forEach((n) => n.remove());
   };
-  const cancelBtn = el.querySelector('[data-act="cancel"]');
-  if (cancelBtn) cancelBtn.onclick = () => { clearCustomSel(); hideSelToolbar(); };
+  el.querySelector('[data-act="highlight"]').onclick = () => addHighlight(rangeInfo, '');
+  el.querySelector('[data-act="search"]').onclick = () => {
+    window.open(`https://www.baidu.com/s?wd=${encodeURIComponent(rangeInfo.text.slice(0, 100))}`, '_blank');
+    clearCustomSel(); hideSelToolbar();
+  };
+  el.querySelector('[data-act="share"]').onclick = async () => {
+    try {
+      if (navigator.share) await navigator.share({ text: rangeInfo.text });
+      else { await navigator.clipboard.writeText(rangeInfo.text); toast('已复制，可粘贴分享'); }
+    } catch { /* 用户取消 */ }
+    clearCustomSel(); hideSelToolbar();
+  };
+  el.querySelector('[data-act="listen"]').onclick = async () => {
+    clearCustomSel(); hideSelToolbar();
+    await startTtsFrom(rangeInfo.start);
+  };
   el.querySelector('[data-act="note"]').onclick = async () => {
     const note = await promptDialog('写批注', '', '输入批注');
     if (note === null) return;

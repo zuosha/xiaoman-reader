@@ -8,10 +8,14 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 
-// 听书前台服务：通知栏控制面板（播放/暂停/上一章/下一章/关闭），
+// 听书前台服务 + MediaSession：下拉通知栏和锁屏都有系统媒体控件，
 // 切后台、退出书籍时进程不被杀，播放继续。
 public class MediaService extends Service {
     public static final String ACTION_UPDATE = "com.zuosha.xiaomanreader.MEDIA_UPDATE";
@@ -23,26 +27,50 @@ public class MediaService extends Service {
     public interface CommandListener { void onCommand(String cmd); }
     public static volatile CommandListener listener;
 
+    private MediaSession session;
+
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        session = new MediaSession(this, "XiaomanReaderTts");
+        session.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() { dispatch("toggle"); }
+            @Override public void onPause() { dispatch("toggle"); }
+            @Override public void onSkipToNext() { dispatch("next"); }
+            @Override public void onSkipToPrevious() { dispatch("prev"); }
+            @Override public void onStop() { dispatch("stop"); }
+        });
+        session.setActive(true);
+    }
+
+    private void dispatch(String cmd) {
+        CommandListener l = listener;
+        if (l != null) l.onCommand(cmd);
+        if ("stop".equals(cmd)) {
+            stopForeground(true);
+            stopSelf();
+        }
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) return START_STICKY;
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            if (session != null) session.setActive(false);
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
         if (ACTION_CMD.equals(action)) {
             String cmd = intent.getStringExtra("cmd");
-            CommandListener l = listener;
-            if (l != null && cmd != null) l.onCommand(cmd);
-            if ("stop".equals(cmd)) { stopForeground(true); stopSelf(); return START_NOT_STICKY; }
+            if (cmd != null) dispatch(cmd);
             return START_STICKY;
         }
         String title = intent.getStringExtra("title");
         String text = intent.getStringExtra("text");
         boolean playing = intent.getBooleanExtra("playing", true);
+        updateSession(title, text, playing);
         Notification n = buildNotification(title, text, playing);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -55,6 +83,24 @@ public class MediaService extends Service {
             if (nm != null) nm.notify(NOTIF_ID, n);
         }
         return START_STICKY;
+    }
+
+    private void updateSession(String title, String text, boolean playing) {
+        if (session == null) return;
+        session.setMetadata(new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title == null ? "小满阅读器听书" : title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, text == null ? "" : text)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "小满阅读器")
+                .build());
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                | PlaybackState.ACTION_STOP;
+        session.setPlaybackState(new PlaybackState.Builder()
+                .setActions(actions)
+                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        0, playing ? 1f : 0f, SystemClock.elapsedRealtime())
+                .build());
+        session.setActive(true);
     }
 
     private PendingIntent cmdIntent(String cmd, int code) {
@@ -70,6 +116,7 @@ public class MediaService extends Service {
         if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "听书播放", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
         }
         Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
@@ -93,9 +140,19 @@ public class MediaService extends Service {
                 android.R.drawable.ic_media_next, "下一章", cmdIntent("next", 3)).build());
         b.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel, "关闭", cmdIntent("stop", 4)).build());
-        if (Build.VERSION.SDK_INT >= 21) {
-            b.setStyle(new Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2));
-        }
+        Notification.MediaStyle style = new Notification.MediaStyle()
+                .setShowActionsInCompactView(0, 1, 2);
+        if (session != null) style.setMediaSession(session.getSessionToken());
+        b.setStyle(style);
         return b.build();
+    }
+
+    @Override public void onDestroy() {
+        if (session != null) {
+            session.setActive(false);
+            session.release();
+            session = null;
+        }
+        super.onDestroy();
     }
 }

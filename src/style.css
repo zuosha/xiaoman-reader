@@ -419,3 +419,21 @@ img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 .bookmark-ribbon.in-page { position: absolute; }
 .tts-para { margin: 0 0 .9em; text-indent: 2em; line-height: 1.9; }
 #ttsFloat { z-index: 120; }
+
+/* ---------- v0.1.32 ---------- */
+.page p.cont { text-align-last: left; }
+.page p.justify-last { text-align-last: justify; }
+.book-img { height: auto; max-height: 62vh; object-fit: contain; }
+.sel-toolbar.tomato { background: #23262b; color: #fff; border-radius: 14px; padding: 10px 12px; box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+.sel-toolbar.tomato .row.actions { display: flex; gap: 4px; }
+.sel-toolbar.tomato .row.actions button { background: none; border: none; color: #fff; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; padding: 6px 8px; cursor: pointer; }
+.sel-toolbar.tomato .row.actions button span { font-size: 18px; line-height: 1; }
+.sel-toolbar.tomato .chip { background: #33373e; color: #ddd; }
+.sel-toolbar.tomato .chip.sel { background: #b07a3f; color: #fff; }
+.tts-float { touch-action: none; transition: left .18s ease; }
+.tts-player { background: linear-gradient(180deg, #3d4f6e, #2b3a52 55%, #24334a); color: #eef2f8; }
+.tts-player-text { color: #cfd9e8; }
+.tts-player .tts-sent.cur { color: #a9c6ff; background: none; }
+.tts-player-controls { background: rgba(255,255,255,.06); border-radius: 18px 18px 0 0; }
+.tts-player .seg button { background: rgba(255,255,255,.12); color: #e8eef7; }
+.tts-player .seg button.sel { background: #f2f5fa; color: #24334a; }

@@ -1,6 +1,9 @@
 package com.zuosha.xiaomanreader;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Handler;
@@ -57,6 +60,12 @@ public class WebDavPlugin extends Plugin {
     @PluginMethod
     public void mediaUpdate(PluginCall call) {
         Context ctx = getContext();
+        // Android 13+ 通知要运行时授权，没授权时弹系统授权框
+        if (Build.VERSION.SDK_INT >= 33
+                && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            Activity act = getActivity();
+            if (act != null) act.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4202);
+        }
         MediaService.listener = (cmd) -> {
             JSObject data = new JSObject();
             data.put("cmd", cmd);

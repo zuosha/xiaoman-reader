@@ -107,8 +107,8 @@ export async function testConnection() {
 // 只有标记 cloud 的书才参与同步；本地书（cloud=false）不上传，
 // 云端有但本地没下载的书只出现在云端目录里，不自动进书架。
 async function localSnapshot() {
-  const [allBooks, allBookmarks, allHighlights, readerSettings] = await Promise.all([
-    DB.listBooks(), DB.listAllBookmarks(), DB.listAllHighlights(), DB.getSettings(),
+  const [allBooks, allBookmarks, allHighlights, readerSettings, readDays] = await Promise.all([
+    DB.listBooks(), DB.listAllBookmarks(), DB.listAllHighlights(), DB.getSettings(), DB.getKV('readDays'),
   ]);
   const books = allBooks.filter((b) => b.cloud);
   const cloudIds = new Set(books.map((b) => b.id));
@@ -121,6 +121,7 @@ async function localSnapshot() {
     settings: readerSettings
       ? { value: readerSettings, updatedAt: readerSettings.updatedAt || 0 }
       : null,
+    stats: readDays ? { days: readDays } : null,
     tombstones: state.tombstones || [],
   };
 }
@@ -221,6 +222,7 @@ async function applyMerged(merged, local) {
       if (onRemoteSettings) onRemoteSettings(merged.settings.value);
     }
   }
+  if (merged.stats && merged.stats.days) await DB.putKV('readDays', merged.stats.days);
   state.tombstones = merged.tombstones;
 }
 

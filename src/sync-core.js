@@ -17,6 +17,7 @@ export function emptyLibrary() {
     bookmarks: [],
     highlights: [],
     settings: null, // { value, updatedAt }
+    stats: null, // { days: { 'YYYY-MM-DD': 秒 } } 每日阅读时长
     tombstones: [], // { type: 'book'|'bookmark'|'highlight', id, deletedAt }
   };
 }
@@ -36,6 +37,7 @@ export function parseLibrary(text) {
     bookmarks: Array.isArray(data.bookmarks) ? data.bookmarks : [],
     highlights: Array.isArray(data.highlights) ? data.highlights : [],
     settings: data.settings || null,
+    stats: data.stats || null,
     tombstones: Array.isArray(data.tombstones) ? data.tombstones : [],
   };
 }
@@ -80,6 +82,20 @@ export function mergeLibraries(local, remote, now = Date.now()) {
 
   // 'book' 墓碑=彻底删除；'uncloud' 墓碑=从云端移除（各端保留本地副本，只是不再同步）
   const books = applyTombstones('uncloud', applyTombstones('book', mergeRecords(local.books, remote.books)));
+  // 阅读时长取各端最大值，避免后写入的设备把累计时长冲小
+  const readSecById = {};
+  for (const b of [...(local.books || []), ...(remote.books || [])]) {
+    if (b && b.id) readSecById[b.id] = Math.max(readSecById[b.id] || 0, b.readSeconds || 0);
+  }
+  for (const b of books) if (readSecById[b.id]) b.readSeconds = readSecById[b.id];
+  // 每日阅读时长同样按天取最大值合并
+  const days = {};
+  for (const src of [local.stats, remote.stats]) {
+    for (const [day, sec] of Object.entries((src && src.days) || {})) {
+      days[day] = Math.max(days[day] || 0, sec || 0);
+    }
+  }
+  const stats = Object.keys(days).length ? { days } : null;
   const aliveBookIds = new Set(books.map((b) => b.id));
   // 已删书籍的书签/划线一并清掉，避免孤儿记录
   const bookmarks = applyTombstones('bookmark', mergeRecords(local.bookmarks, remote.bookmarks))
@@ -100,6 +116,7 @@ export function mergeLibraries(local, remote, now = Date.now()) {
     bookmarks,
     highlights,
     settings,
+    stats,
     tombstones,
   };
 }

@@ -113,6 +113,34 @@ if (!gotLock) {
 
   // WebDAV 请求代理：渲染进程受 CORS 限制，改由主进程发请求。
   // 只允许 WebDAV 相关方法与 http/https 地址，请求体为文本（索引 JSON / 章节 JSON / PDF base64）。
+  const readerWindows = new Map();
+  ipcMain.handle('reader:open', (_event, { bookId, title }) => {
+    const existing = readerWindows.get(bookId);
+    if (existing && !existing.isDestroyed()) { existing.focus(); return true; }
+    const win = new BrowserWindow({
+      width: 1280, height: 860, minWidth: 800, minHeight: 600,
+      title: title || '小满阅读器', backgroundColor: '#f5efe0', show: false,
+      webPreferences: {
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
+        preload: path.join(__dirname, 'preload.cjs'),
+      },
+    });
+    readerWindows.set(bookId, win);
+    win.once('ready-to-show', () => win.show());
+    win.on('closed', () => readerWindows.delete(bookId));
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    if (isDev) win.loadURL(`http://localhost:5173/#read=${encodeURIComponent(bookId)}`);
+    else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { hash: `read=${encodeURIComponent(bookId)}` });
+    return true;
+  });
+  ipcMain.handle('reader:close', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close();
+    return true;
+  });
+
   ipcMain.handle('webdav:request', async (_event, { method, url, headers, body }) => {
     const allowed = ['PROPFIND', 'GET', 'PUT', 'MKCOL', 'DELETE', 'HEAD'];
     if (!allowed.includes(method)) throw new Error(`不允许的方法：${method}`);

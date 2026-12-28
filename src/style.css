@@ -478,7 +478,7 @@ body.pc .pc-toc { overflow-y: auto; border-right: 1px solid rgba(0,0,0,.08); pad
 body.pc .page-stage { position: relative; }
 body.pc .page-inner { column-count: 2; column-gap: 56px; height: 100%; overflow: hidden; }
 body.pc .page { padding: 34px 48px 40px; }
-body.pc .reader.hide-bars .reader-bar { opacity: 1; pointer-events: auto; transform: none; }
+
 body.pc .page-header, body.pc .page-footer { left: 270px; }
 body.pc .bookmark-ribbon { right: 48px; }
 
@@ -488,3 +488,15 @@ body.pc .page-inner { max-width: 1500px; }
   body.pc .reader.pc-reader { grid-template-columns: 220px 1fr; }
   body.pc .page-header, body.pc .page-footer { left: 220px; }
 }
+
+body.pc .page-inner { column-fill: auto; }
+body.pc.pc-single .page-inner { column-count: 1; max-width: 860px; }
+body.pc.pc-double .page-inner { column-count: 2; max-width: 1500px; }
+body.pc #pageNum { display: none; }
+body.pc .page, body.pc .page p { cursor: text; user-select: text; -webkit-user-select: text; }
+body.pc .reader-bar { transition: opacity .2s, transform .2s; }
+body.pc .reader.pc-reader { grid-template-rows: 1fr; }
+body.pc .reader.pc-reader .reader-bar.top { position: absolute; top: 0; left: 0; right: 0; }
+body.pc .reader.pc-reader .reader-bar.bottom { position: absolute; bottom: 0; left: 0; right: 0; }
+body.pc .reader.pc-reader .pc-toc { grid-row: 1; }
+body.pc .reader.pc-reader .page-stage { grid-row: 1; }

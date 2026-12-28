@@ -3,4 +3,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('xiaomanDesktop', {
   webdavRequest: (payload) => ipcRenderer.invoke('webdav:request', payload),
+  openReaderWindow: (payload) => ipcRenderer.invoke('reader:open', payload),
+  closeReaderWindow: () => ipcRenderer.invoke('reader:close'),
 });

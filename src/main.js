@@ -96,7 +96,7 @@ async function loadCustomFont() {
 
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'sans', theme: 'paper',
-  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [],
+  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto',
   ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0,
 };
 
@@ -833,6 +833,11 @@ function stopReadTimer() {
 
 let openingBook = false;
 async function openBookAnimated(id, coverEl) {
+  if (window.xiaomanDesktop?.openReaderWindow && !location.hash.startsWith('#read=')) {
+    const book = await DB.getBook(id);
+    await window.xiaomanDesktop.openReaderWindow({ bookId: id, title: book?.title || '小满阅读器' });
+    return;
+  }
   if (openingBook) return;
   if (coverEl) {
     const r = coverEl.getBoundingClientRect();
@@ -923,11 +928,16 @@ async function pdfToc(doc) {
 function setStatusBarHidden(hidden) {
   if (Capacitor.isNativePlatform()) NativeBridge.setStatusBarHidden({ hidden }).catch(() => {});
 }
+function applyPcColumns() {
+  document.body.classList.toggle('pc-single', settings.pcColumns === 'single');
+  document.body.classList.toggle('pc-double', settings.pcColumns === 'double');
+}
 function renderReaderShell() {
+  applyPcColumns();
   setStatusBarHidden(true);
   document.body.classList.toggle('pc', isPC());
   const isPdf = R.book.format === 'pdf';
-  R.barsHidden = false;
+  R.barsHidden = isPC();
   app.innerHTML = `
     <div class="reader ${isPC() ? 'pc-reader' : ''}" id="reader" data-theme="${settings.theme}">
       <div class="reader-bar top">
@@ -1046,6 +1056,10 @@ async function closeReader() {
   if (R.pdfDoc) { try { await R.pdfDoc.destroy(); } catch { /* ignore */ } R.pdfDoc = null; }
   R.book = null;
   closePanels();
+  if (window.xiaomanDesktop?.closeReaderWindow && location.hash.startsWith('#read=')) {
+    await window.xiaomanDesktop.closeReaderWindow();
+    return;
+  }
   if (shelfTab === 'reading') renderReadingPage();
   else renderShelf();
 }
@@ -2479,6 +2493,7 @@ function bindGestures(el) {
     if (window.getSelection && !window.getSelection().isCollapsed) return;
     if (e.target.closest('mark.hl, a.fn-link')) return;
     dismissLinkBack();
+    if (isPC()) { setBarsHidden(!R.barsHidden); return; } // PC 左键点击呼出/收起功能框
     const rect = el.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
     if (ratio < 0.3) turnPage(-1);
@@ -2794,7 +2809,7 @@ function startCustomSelAt(x, y) {
 }
 
 document.addEventListener('selectionchange', () => {
-  return; // 自研选字，系统选区不再触发工具条
+  if (!isPC()) return; // 手机自研选字；PC 用鼠标拖选原生选区
   if (!R.book || R.book.format === 'pdf') return;
   clearTimeout(document._selTimer);
   document._selTimer = setTimeout(() => {
@@ -3089,6 +3104,9 @@ function openSettings() {
       <button class="pill-btn ${settings.customBg ? 'sel' : ''}" id="customBgBtn">${settings.customBg ? '自定义背景（开）' : '＋ 自定义背景图片'}</button>
       ${customBgData ? '<button class="pill-btn" id="customBgRemove">移除</button>' : ''}
       <input type="file" id="bgFileInput" accept="image/*" hidden /></div>
+    ${isPC() ? `<div class="set-row"><label>分页</label><div class="seg" id="pcColSeg">
+      ${[['auto', '自适应'], ['single', '单页'], ['double', '双页']].map(([k, n]) => `<button data-v="${k}" class="${(settings.pcColumns || 'auto') === k ? 'sel' : ''}">${n}</button>`).join('')}
+    </div></div>` : ''}
     <div class="set-row"><label>翻页</label><div class="seg" id="flipSeg">
       ${Object.entries(FLIP_MODES).map(([k, n]) => `<button data-v="${k}" class="${settings.flipMode === k ? 'sel' : ''}">${n}</button>`).join('')}
     </div></div>
@@ -3139,6 +3157,7 @@ function openSettings() {
     });
   };
   segBind('flipSeg', 'flipMode', repaginate);
+  if (panel.querySelector('#pcColSeg')) segBind('pcColSeg', 'pcColumns', async () => { applyPcColumns(); await repaginate(); });
   segBind('fontSeg', 'font', async () => {
     if (FONTS[settings.font] && FONTS[settings.font].cdn && !webFontReady[settings.font]) {
       toast('正在下载字体…');
@@ -3731,6 +3750,11 @@ document.addEventListener('visibilitychange', () => {
   setSyncCallbacks({
     settings: (value) => { settings = { ...settings, ...value }; },
   });
-  renderShelf();
-  if (await autoSyncOnOpen()) renderShelf();
+  const readMatch = location.hash.match(/^#read=(.+)$/);
+  if (readMatch) {
+    await openBook(decodeURIComponent(readMatch[1]));
+  } else {
+    renderShelf();
+    if (await autoSyncOnOpen()) renderShelf();
+  }
 })();

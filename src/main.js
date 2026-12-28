@@ -3336,16 +3336,39 @@ async function turnPdfPage(dir) {
   saveProgress();
 }
 
+let resizeTimer = null;
+let lastPcLayout = isPC();
 window.addEventListener('resize', () => {
-  if (!R.book) return;
-  if (R.book.format === 'pdf') setupPdfScroll();
-  else if (settings.flipMode !== 'scroll') {
-    const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
-    R.pages = paginate(R.segments);
-    R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
-    renderBasePage();
-    updateChrome();
-  }
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(async () => {
+    const pcNow = isPC();
+    document.body.classList.toggle('pc', pcNow);
+    if (!R.book) {
+      if (pcNow !== lastPcLayout) { lastPcLayout = pcNow; renderShelf(); }
+      return;
+    }
+    if (pcNow !== lastPcLayout) {
+      // 跨过宽屏/窄屏档位：重建阅读界面（侧边栏/双栏切换），保持章节和页内位置
+      lastPcLayout = pcNow;
+      const chapter = R.chapterIdx;
+      const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
+      renderReaderShell();
+      if (R.book.format === 'pdf') { setupPdfScroll(); updateChrome(); return; }
+      await loadChapter(chapter, 0);
+      R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
+      renderBasePage();
+      updateChrome();
+      return;
+    }
+    if (R.book.format === 'pdf') setupPdfScroll();
+    else if (settings.flipMode !== 'scroll') {
+      const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
+      R.pages = paginate(R.segments);
+      R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1);
+      renderBasePage();
+      updateChrome();
+    }
+  }, 250);
 });
 
 // ---------- 启动 ----------

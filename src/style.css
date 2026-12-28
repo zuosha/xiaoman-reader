@@ -481,3 +481,10 @@ body.pc .page { padding: 34px 48px 40px; }
 body.pc .reader.hide-bars .reader-bar { opacity: 1; pointer-events: auto; transform: none; }
 body.pc .page-header, body.pc .page-footer { left: 270px; }
 body.pc .bookmark-ribbon { right: 48px; }
+
+body.pc .page-inner { max-width: 1500px; }
+@media (max-width: 1150px) {
+  body.pc .page-inner { column-count: 1; max-width: 780px; }
+  body.pc .reader.pc-reader { grid-template-columns: 220px 1fr; }
+  body.pc .page-header, body.pc .page-footer { left: 220px; }
+}

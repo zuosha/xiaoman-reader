@@ -1,6 +1,7 @@
 // 小满阅读器 Windows 桌面端主进程（Electron）
 // 复用 Vite 构建出的 dist/ 前端，书籍数据仍存在渲染进程的 IndexedDB 里。
-const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain, Tray, nativeImage } = require('electron');
+const fs = require('fs');
 const path = require('path');
 
 const isDev = !app.isPackaged && process.env.XIAOMAN_DEV === '1';
@@ -11,6 +12,23 @@ if (!gotLock) {
   app.quit();
 } else {
   let mainWindow = null;
+  let tray = null;
+  let quitting = false;
+  const prefsPath = () => path.join(app.getPath('userData'), 'close-behavior.json');
+  const loadCloseBehavior = () => { try { return JSON.parse(fs.readFileSync(prefsPath(), 'utf8')).behavior; } catch { return null; } };
+  const saveCloseBehavior = (behavior) => { try { fs.writeFileSync(prefsPath(), JSON.stringify({ behavior })); } catch {} };
+  function ensureTray() {
+    if (tray) return;
+    const img = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAaElEQVR42u3SMQ0AIAwEwWv//2cQKQhBBKq7wGQAAAD//8QDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwB8QAB8gH9kQAAAABJRU5ErkJggg==');
+    tray = new Tray(img);
+    tray.setToolTip('小满阅读器');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开书架', click: () => { if (!mainWindow) createWindow(); else { mainWindow.show(); mainWindow.focus(); } } },
+      { type: 'separator' },
+      { label: '退出软件', click: () => { quitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => { if (!mainWindow) createWindow(); else { mainWindow.show(); mainWindow.focus(); } });
+  }
 
   app.on('second-instance', () => {
     if (mainWindow) {
@@ -90,6 +108,24 @@ if (!gotLock) {
 
     mainWindow.once('ready-to-show', () => mainWindow.show());
     mainWindow.on('closed', () => { mainWindow = null; });
+    mainWindow.on('close', async (event) => {
+      if (quitting) return;
+      let behavior = loadCloseBehavior();
+      if (!behavior) {
+        event.preventDefault();
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'question', title: '关闭小满阅读器',
+          message: '关闭书架窗口时，你希望？',
+          detail: '选择会被记住，之后按此执行。最小化到托盘时，正在阅读的窗口不会关闭。',
+          buttons: ['直接退出软件', '最小化到托盘', '取消'], defaultId: 1, cancelId: 2,
+        });
+        if (response === 2) return;
+        behavior = response === 0 ? 'quit' : 'tray';
+        saveCloseBehavior(behavior);
+      }
+      if (behavior === 'quit') { quitting = true; app.quit(); }
+      else { event.preventDefault(); ensureTray(); mainWindow.hide(); }
+    });
 
     // 外部链接一律用系统浏览器打开，不在应用内导航
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -165,6 +201,8 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (quitting || loadCloseBehavior() !== 'tray') { if (process.platform !== 'darwin') app.quit(); }
+    else ensureTray(); // 托盘模式：阅读窗口全关也不退出
   });
+  app.on('before-quit', () => { quitting = true; });
 }

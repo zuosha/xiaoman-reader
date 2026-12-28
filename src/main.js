@@ -24,7 +24,7 @@ const COLORS = {
   purple: { name: '紫', solid: '#8e6cc8', bg: 'rgba(195,166,242,.45)' },
   orange: { name: '橙', solid: '#e07f2e', bg: 'rgba(247,178,103,.5)' },
 };
-const HL_STYLES = { highlight: '荧光', underline: '下划线', wavy: '波浪线' };
+const HL_STYLES = { wavy: '波浪线', underline: '下划线', strikethrough: '删除线', highlight: '荧光' };
 const FLIP_MODES = { simulation: '仿真', cover: '覆盖', smooth: '平移', scroll: '上下', none: '无动画' };
 const THEMES = { white: '#ffffff', paper: '#f5efe0', green: '#e3f0e2', blue: '#e2ecf7', sepia: '#e9d8b8', dark: '#1a1c1e' };
 // 字体栈：宋体/黑体用系统字体；安卓通常不自带楷体/仿宋/圆体，
@@ -96,7 +96,7 @@ async function loadCustomFont() {
 
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'sans', theme: 'paper',
-  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto',
+  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto', pcBold: false, pcWidth: 1000, pcSelMenu: 'auto',
   ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0,
 };
 
@@ -932,6 +932,78 @@ function applyPcColumns() {
   document.body.classList.toggle('pc-single', settings.pcColumns === 'single');
   document.body.classList.toggle('pc-double', settings.pcColumns === 'double');
 }
+async function pcRepaginate() {
+  await saveSettings();
+  if (!R.book || R.book.format === 'pdf') return;
+  const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
+  if (settings.flipMode === 'scroll') { R.pages = [R.segments]; R.pageIdx = 0; }
+  else { R.pages = paginate(R.segments); R.pageIdx = clamp(Math.floor(ratio * R.pages.length), 0, R.pages.length - 1); }
+  renderBasePage(); updateChrome();
+}
+function bindPcTopbar() {
+  const tocToggle = document.getElementById('pcTocToggle');
+  if (tocToggle) tocToggle.onclick = () => {
+    const toc = document.getElementById('pcToc');
+    const reader = document.getElementById('reader');
+    const hidden = toc.style.display === 'none';
+    toc.style.display = hidden ? '' : 'none';
+    reader.classList.toggle('pc-toc-hidden', !hidden);
+    pcRepaginate();
+  };
+  const mode = document.getElementById('pcReadMode');
+  if (mode) mode.onchange = async () => {
+    settings.flipMode = mode.value === 'scroll' ? 'scroll' : 'smooth';
+    await saveSettings();
+    await loadChapter(R.chapterIdx, 0);
+  };
+  document.querySelectorAll('[data-pc-theme]').forEach((b) => {
+    b.onclick = async () => { settings.theme = b.dataset.pcTheme; await saveSettings(); renderReaderShell(); renderBasePage(); updateChrome(); };
+  });
+  const fontStep = async (d) => {
+    settings.fontSize = clamp(settings.fontSize + d, 14, 28);
+    document.getElementById('pcFontVal').textContent = settings.fontSize;
+    await pcRepaginate();
+  };
+  document.getElementById('pcFontMinus').onclick = () => fontStep(-1);
+  document.getElementById('pcFontPlus').onclick = () => fontStep(1);
+  document.getElementById('pcMoreBtn').onclick = (e) => openPcMoreSettings(e.currentTarget);
+}
+function openPcMoreSettings(anchor) {
+  document.querySelector('.pc-more-panel')?.remove();
+  const panel = document.createElement('div');
+  panel.className = 'pc-more-panel';
+  const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${String(cur) === String(val) ? 'checked' : ''}> ${label}</label>`;
+  panel.innerHTML = `
+    <div class="pc-more-sec"><div class="pc-more-title">字体</div>
+      ${Object.entries(FONTS).map(([k, f]) => radio('pcFont', k, settings.font, f.name)).join('')}</div>
+    <div class="pc-more-sec"><div class="pc-more-title">文字加粗</div>
+      ${radio('pcBold', '1', settings.pcBold ? '1' : '0', '开启')}${radio('pcBold', '0', settings.pcBold ? '1' : '0', '关闭')}</div>
+    <div class="pc-more-sec"><div class="pc-more-title">行间距</div>
+      ${[1.0, 1.2, 1.5, 1.75, 2.0].map((v) => radio('pcLH', v, settings.lineHeight, v.toFixed(2).replace(/0$/, ''))).join('')}</div>
+    <div class="pc-more-sec"><div class="pc-more-title">阅读区域最大宽度（仅滚动模式）</div>
+      ${[800, 1000, 1200, 1400].map((v) => radio('pcWidth', v, settings.pcWidth || 1000, v)).join('')}</div>
+    <div class="pc-more-sec"><div class="pc-more-title">分页模式（仅翻页模式）</div>
+      ${radio('pcCols', 'auto', settings.pcColumns || 'auto', '自适应')}${radio('pcCols', 'single', settings.pcColumns || 'auto', '强制单页')}${radio('pcCols', 'double', settings.pcColumns || 'auto', '强制双页')}</div>
+    <div class="pc-more-sec"><div class="pc-more-title">文字划选菜单</div>
+      ${radio('pcSel', 'auto', settings.pcSelMenu || 'auto', '自动弹出')}${radio('pcSel', 'right', settings.pcSelMenu || 'auto', '鼠标右键弹出')}${radio('pcSel', 'off', settings.pcSelMenu || 'auto', '彻底禁止弹出')}</div>`;
+  document.body.appendChild(panel);
+  const r = anchor.getBoundingClientRect();
+  panel.style.left = `${clamp(r.left, 8, window.innerWidth - 470)}px`;
+  panel.style.top = `${r.bottom + 6}px`;
+  panel.addEventListener('change', async (e) => {
+    const { name, value } = e.target;
+    if (name === 'pcFont') { settings.font = value; ensureWebFont(value).catch(() => {}); }
+    if (name === 'pcBold') settings.pcBold = value === '1';
+    if (name === 'pcLH') settings.lineHeight = Number(value);
+    if (name === 'pcWidth') settings.pcWidth = Number(value);
+    if (name === 'pcCols') { settings.pcColumns = value; applyPcColumns(); }
+    if (name === 'pcSel') settings.pcSelMenu = value;
+    await pcRepaginate();
+  });
+  setTimeout(() => document.addEventListener('pointerdown', function h(ev) {
+    if (!panel.contains(ev.target)) { panel.remove(); document.removeEventListener('pointerdown', h); }
+  }), 0);
+}
 function renderReaderShell() {
   applyPcColumns();
   setStatusBarHidden(true);
@@ -940,12 +1012,27 @@ function renderReaderShell() {
   R.barsHidden = isPC();
   app.innerHTML = `
     <div class="reader ${isPC() ? 'pc-reader' : ''}" id="reader" data-theme="${settings.theme}">
-      <div class="reader-bar top">
+      ${isPC() ? `<div class="reader-bar top pc-topbar">
+        <span class="pc-app-name">小满阅读器</span>
+        <button class="pc-tool" id="backBtn" title="书架">▦ 书架</button>
+        <button class="pc-tool" id="pcTocToggle" title="目录">☰ 目录</button>
+        <button class="pc-tool" id="marksBtn" title="笔记">✎ 笔记</button>
+        <span class="pc-sep"></span>
+        <label class="pc-tool-label">阅读模式 <select id="pcReadMode">
+          <option value="flip" ${settings.flipMode !== 'scroll' ? 'selected' : ''}>翻页阅读</option>
+          <option value="scroll" ${settings.flipMode === 'scroll' ? 'selected' : ''}>滚动阅读</option>
+        </select></label>
+        <span class="pc-tool-label">配色 ${Object.entries(THEMES).map(([k, c]) => `<button class="theme-dot ${settings.theme === k ? 'sel' : ''}" data-pc-theme="${k}" style="background:${c}" title="${k}"></button>`).join('')}</span>
+        <span class="pc-tool-label">字号 <button class="pc-tool" id="pcFontMinus">−</button> <span id="pcFontVal">${settings.fontSize}</span> <button class="pc-tool" id="pcFontPlus">＋</button></span>
+        <button class="pc-tool" id="pcMoreBtn">⚙ 更多设置</button>
+        <span class="pc-top-spacer"></span>
+        <button class="icon-btn" id="bookmarkBtn" title="加书签" aria-label="加书签"><svg class="bm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg></button>
+      </div>` : `<div class="reader-bar top">
         <button class="icon-btn back-arrow" id="backBtn" aria-label="返回书架">‹</button>
         <div class="title">${esc(R.book.title)}</div>
         <button class="icon-btn" id="bookmarkBtn" title="加书签" aria-label="加书签"><svg class="bm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg></button>
         <button class="icon-btn" id="readerMenuBtn" title="更多" aria-label="更多">⋮</button>
-      </div>
+      </div>`}
       ${isPdf
         ? '<div class="pdf-stage" id="pdfStage"><div class="pdf-pages" id="pdfPages"></div></div>'
         : `${isPC() ? '<aside class="pc-toc" id="pcToc"></aside>' : ''}<div class="page-stage" id="stage"></div>`}
@@ -960,22 +1047,23 @@ function renderReaderShell() {
           <button class="chapter-btn" id="nextChapterBtn">${isPdf ? '下一页' : '下一章'}</button>
         </div>
         <div class="page-info" id="pageInfo"></div>
-        <div class="toolbar-row">
+        ${isPC() ? '' : `<div class="toolbar-row">
           <button class="tool-btn" id="tocBtn"><span class="tool-icon">☰</span>目录</button>
           <button class="tool-btn" id="marksBtn"><span class="tool-icon">✎</span>标记</button>
           <button class="tool-btn" id="nightBtn"><span class="tool-icon">${settings.theme === 'dark' ? '☀' : '☾'}</span>${settings.theme === 'dark' ? '日间' : '夜间'}</button>
-          ${isPdf || isPC() ? '' : '<button class="tool-btn" id="ttsBtn"><span class="tool-icon">🎧</span>听书</button>'}
+          ${isPdf ? '' : '<button class="tool-btn" id="ttsBtn"><span class="tool-icon">🎧</span>听书</button>'}
           ${isPdf ? '' : '<button class="tool-btn" id="settingsBtn"><span class="tool-icon">⚙</span>设置</button>'}
-        </div>
+        </div>`}
       </div>
     </div>`;
   stageEl = document.getElementById('stage');
   document.getElementById('backBtn').onclick = closeReader;
-  document.getElementById('tocBtn').onclick = () => openDrawer('toc');
+  const tocBtnEl = document.getElementById('tocBtn'); if (tocBtnEl) tocBtnEl.onclick = () => openDrawer('toc');
   document.getElementById('marksBtn').onclick = () => openDrawer('marks');
   document.getElementById('bookmarkBtn').onclick = addBookmark;
-  document.getElementById('readerMenuBtn').onclick = (e) => openReaderMenu(e.currentTarget);
-  document.getElementById('nightBtn').onclick = toggleNight;
+  const menuBtnEl = document.getElementById('readerMenuBtn'); if (menuBtnEl) menuBtnEl.onclick = (e) => openReaderMenu(e.currentTarget);
+  const nightBtnEl = document.getElementById('nightBtn'); if (nightBtnEl) nightBtnEl.onclick = toggleNight;
+  if (isPC()) bindPcTopbar();
   const setBtn = document.getElementById('settingsBtn');
   if (setBtn) setBtn.onclick = openSettings;
   const ttsBtn = document.getElementById('ttsBtn');
@@ -1244,6 +1332,7 @@ function applyTextStyle(el) {
   el.style.fontSize = `${settings.fontSize}px`;
   el.style.lineHeight = String(settings.lineHeight);
   el.style.fontFamily = fontCss();
+  el.style.fontWeight = isPC() && settings.pcBold ? '700' : '';
   el.style.setProperty('--para-gap', `${settings.paraSpacing ?? 0.9}em`);
 }
 
@@ -1540,7 +1629,7 @@ function openImageViewer(src) {
   document.querySelector('.img-viewer')?.remove();
   const v = document.createElement('div');
   v.className = 'img-viewer';
-  v.innerHTML = `<img src="${src}" alt="图片"><div class="img-viewer-tip">长按保存图片 · 点空白关闭</div>`;
+  v.innerHTML = `<img src="${src}" alt="图片"><div class="img-viewer-tip">点击关闭 · 右键保存图片</div>`;
   document.body.appendChild(v);
   const img = v.querySelector('img');
   let timer = null;
@@ -1560,7 +1649,24 @@ function openImageViewer(src) {
   });
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
     img.addEventListener(ev, () => clearTimeout(timer)));
-  v.onclick = (e) => { if (e.target === v) v.remove(); };
+  v.onclick = () => v.remove(); // 再次点击退出查看
+  v.oncontextmenu = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    document.querySelector('.img-ctx-menu')?.remove();
+    const m = document.createElement('div');
+    m.className = 'img-ctx-menu';
+    m.innerHTML = '<button>保存图片</button>';
+    m.style.left = `${e.clientX}px`; m.style.top = `${e.clientY}px`;
+    document.body.appendChild(m);
+    m.querySelector('button').onclick = async (ev) => {
+      ev.stopPropagation(); m.remove();
+      try {
+        if (Capacitor.isNativePlatform()) { await NativeBridge.saveImage({ dataUrl: src }); toast('图片已保存到相册'); }
+        else { const a = document.createElement('a'); a.href = src; a.download = 'xiaoman-image.jpg'; a.click(); toast('图片已保存'); }
+      } catch (err) { toast(`保存失败：${err.message || err}`); }
+    };
+    setTimeout(() => document.addEventListener('pointerdown', () => m.remove(), { once: true }), 0);
+  };
 }
 function bindMarkClicks(root) {
   root.querySelectorAll('mark.hl').forEach((m) => {
@@ -2397,7 +2503,7 @@ function bindGestures(el) {
     dragging = false; moved = false; dragDir = 0; dragPos = null; dragFlip = null;
     selExtending = false;
     clearTimeout(longPressTimer);
-    if (R.book && R.book.format !== 'pdf' && !R.customSel) {
+    if (!isPC() && R.book && R.book.format !== 'pdf' && !R.customSel) {
       const x = e.clientX; const y = e.clientY;
       longPressTimer = setTimeout(() => {
         moved = true;
@@ -2573,29 +2679,31 @@ async function startTtsFrom(offset) {
   ttsPlayCurrent();
 }
 
-function showSelToolbar(rangeInfo, keepHlRow = false) {
+function showSelToolbar(rangeInfo) {
   hideSelToolbar();
   const el = document.createElement('div');
-  el.className = 'sel-toolbar';
-  el.classList.add('tomato');
+  el.className = 'sel-toolbar sel-card';
   el.innerHTML = `
     <div class="row actions">
-      ${isPC() ? '' : '<button data-act="listen"><span>🎧</span>从本段听</button>'}
-      <button data-act="copy"><span>⧉</span>复制</button>
-      <button data-act="highlight"><span>✎</span>划线</button>
-      <button data-act="note"><span>✏</span>批注</button>
+      <button data-act="note" title="批注">💬</button>
+      <button data-act="copy" title="复制">⧉</button>
+      ${isPC() ? '' : '<button data-act="listen" title="从本段听">🎧</button>'}
+      <button data-act="search" title="用浏览器搜索">🌐</button>
     </div>
-    <div class="row hl-row" ${keepHlRow ? '' : 'hidden'}>${Object.entries(COLORS).map(([key, c]) =>
+    <div class="row colors">${Object.entries(COLORS).map(([key, c]) =>
       `<button class="color-dot ${settings.hlColor === key ? 'sel' : ''}" data-color="${key}" title="${c.name}色" style="background:${c.solid}"></button>`).join('')}
-      ${Object.entries(HL_STYLES).map(([key, name]) =>
+    </div>
+    <div class="row styles">${Object.entries(HL_STYLES).map(([key, name]) =>
       `<button class="chip ${settings.hlStyle === key ? 'sel' : ''}" data-style="${key}">${name}</button>`).join('')}
     </div>`;
   document.body.appendChild(el);
   positionToolbar(el, rangeInfo.rect);
   selToolbarEl = el;
+  // 点颜色：用上次样式（首次默认荧光）；点样式：用上次颜色（首次默认黄色）；选择会记住
   el.querySelectorAll('.color-dot').forEach((dot) => {
     dot.onclick = async () => {
       settings.hlColor = dot.dataset.color;
+      if (!settings.hlStyle) settings.hlStyle = 'highlight';
       await saveSettings();
       await addHighlight(rangeInfo, '');
     };
@@ -2603,20 +2711,19 @@ function showSelToolbar(rangeInfo, keepHlRow = false) {
   el.querySelectorAll('[data-style]').forEach((chip) => {
     chip.onclick = async () => {
       settings.hlStyle = chip.dataset.style;
+      if (!settings.hlColor) settings.hlColor = 'yellow';
       await saveSettings();
-      showSelToolbar(rangeInfo, true);
+      await addHighlight(rangeInfo, '');
     };
   });
   el.querySelector('[data-act="copy"]').onclick = async () => {
     try { await navigator.clipboard.writeText(rangeInfo.text); toast('已复制'); }
     catch { toast('复制失败'); }
-    hideSelToolbar();
-    R.customSel = null; document.querySelectorAll('.sel-handle').forEach((n) => n.remove());
+    hideSelToolbar(); clearCustomSel();
   };
-  el.querySelector('[data-act="highlight"]').onclick = () => {
-    const row = el.querySelector('.hl-row');
-    row.hidden = !row.hidden;
-    positionToolbar(el, rangeInfo.rect);
+  el.querySelector('[data-act="search"]').onclick = () => {
+    window.open(`https://www.baidu.com/s?wd=${encodeURIComponent(rangeInfo.text.slice(0, 100))}`, '_blank');
+    hideSelToolbar();
   };
   const listenBtn = el.querySelector('[data-act="listen"]'); if (listenBtn) listenBtn.onclick = async () => {
     clearCustomSel(); hideSelToolbar();
@@ -2809,7 +2916,7 @@ function startCustomSelAt(x, y) {
 }
 
 document.addEventListener('selectionchange', () => {
-  if (!isPC()) return; // 手机自研选字；PC 用鼠标拖选原生选区
+  if (!isPC() || settings.pcSelMenu !== 'auto') return; // 手机自研选字；PC 按划选菜单设置
   if (!R.book || R.book.format === 'pdf') return;
   clearTimeout(document._selTimer);
   document._selTimer = setTimeout(() => {
@@ -2820,6 +2927,12 @@ document.addEventListener('selectionchange', () => {
 });
 document.addEventListener('pointerdown', (e) => {
   if (selToolbarEl && !selToolbarEl.contains(e.target) && !e.target.closest('mark.hl')) hideSelToolbar();
+});
+document.addEventListener('wheel', () => { if (selToolbarEl) hideSelToolbar(); }, { passive: true });
+document.addEventListener('contextmenu', (e) => {
+  if (!isPC() || settings.pcSelMenu !== 'right' || !R.book) return;
+  const info = currentSelectionRange();
+  if (info) { e.preventDefault(); showSelToolbar(info); }
 });
 
 // ---------- 书签 ----------

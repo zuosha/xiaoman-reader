@@ -527,3 +527,9 @@ mark.hl[data-style="strikethrough"] { background: transparent; text-decoration: 
 .pc-more-sec label { margin-right: 14px; font-size: 14px; cursor: pointer; display: inline-block; padding: 2px 0; }
 body.pc .reader.pc-toc-hidden { grid-template-columns: 1fr; }
 body.pc .reader.pc-toc-hidden .page-header, body.pc .reader.pc-toc-hidden .page-footer { left: 0; }
+
+.note-editor { width: min(560px, 92vw); }
+.note-textarea { width: 100%; min-height: 160px; resize: vertical; border: 1px solid #d8cdb2; border-radius: 10px; padding: 12px; font-size: 15px; line-height: 1.7; font-family: inherit; box-sizing: border-box; background: #fffdf6; }
+body.pc .page.scroll-mode .page-inner { column-count: 1; max-width: var(--pc-width, 1000px); margin: 0 auto; }
+.mark-item .n { white-space: pre-wrap; }
+.sel-card .sel-note { white-space: pre-wrap; color: #555; font-size: 13px; max-width: 300px; }

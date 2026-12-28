@@ -144,6 +144,22 @@ function promptDialog(label, initial = '', placeholder = '') {
     setTimeout(() => input.focus(), 50);
   });
 }
+function noteEditorDialog(initial = '') {
+  return new Promise((resolve) => {
+    const scrim = document.createElement('div'); scrim.className = 'scrim dialog-scrim';
+    const panel = document.createElement('div'); panel.className = 'app-dialog note-editor';
+    panel.innerHTML = `<div class="app-dialog-title">写批注</div>
+      <textarea class="note-textarea" placeholder="输入批注，可换行">${esc(initial)}</textarea>
+      <div class="app-dialog-actions"><button class="btn ghost" data-v="0">取消</button>
+      <button class="btn" data-v="1">保存</button></div>`;
+    const input = panel.querySelector('textarea');
+    const done = (v) => { scrim.remove(); panel.remove(); resolve(v); };
+    scrim.onclick = () => done(null);
+    panel.querySelectorAll('button').forEach((b) => { b.onclick = () => done(b.dataset.v === '1' ? input.value : null); });
+    document.body.append(scrim, panel);
+    setTimeout(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }, 50);
+  });
+}
 async function saveSettings() {
   settings.updatedAt = Date.now();
   await DB.putSettings(settings);
@@ -929,6 +945,7 @@ function setStatusBarHidden(hidden) {
   if (Capacitor.isNativePlatform()) NativeBridge.setStatusBarHidden({ hidden }).catch(() => {});
 }
 function applyPcColumns() {
+  document.body.style.setProperty('--pc-width', `${settings.pcWidth || 1000}px`);
   document.body.classList.toggle('pc-single', settings.pcColumns === 'single');
   document.body.classList.toggle('pc-double', settings.pcColumns === 'double');
 }
@@ -2730,7 +2747,7 @@ function showSelToolbar(rangeInfo) {
     await startTtsFrom(rangeInfo.start);
   };
   el.querySelector('[data-act="note"]').onclick = async () => {
-    const note = await promptDialog('写批注', '', '输入批注');
+    const note = await noteEditorDialog('');
     if (note === null) return;
     await addHighlight(rangeInfo, note);
   };
@@ -2787,16 +2804,20 @@ function showMarkEditor(h, rect) {
   setBarsHidden(true);
   hideSelToolbar();
   const el = document.createElement('div');
-  el.className = 'sel-toolbar';
+  el.className = 'sel-toolbar sel-card';
   el.innerHTML = `
     ${h.note ? `<div class="row"><span class="sel-note">批注：${esc(h.note)}</span></div>` : ''}
-    <div class="row">${Object.entries(COLORS).map(([key, c]) =>
+    <div class="row actions">
+      <button data-act="note" title="批注">💬</button>
+      <button data-act="copy" title="复制">⧉</button>
+      <button data-act="search" title="用浏览器搜索">🌐</button>
+      <button data-act="del" title="删除标记">🗑</button>
+    </div>
+    <div class="row colors">${Object.entries(COLORS).map(([key, c]) =>
       `<button class="color-dot ${h.color === key ? 'sel' : ''}" data-color="${key}" style="background:${c.solid}"></button>`).join('')}
     </div>
-    <div class="row">${Object.entries(HL_STYLES).map(([key, name]) =>
+    <div class="row styles">${Object.entries(HL_STYLES).map(([key, name]) =>
       `<button class="chip ${h.style === key ? 'sel' : ''}" data-style="${key}">${name}</button>`).join('')}
-      <button class="chip" data-act="note">批注</button>
-      <button class="chip" data-act="del">删除</button>
     </div>`;
   document.body.appendChild(el);
   positionToolbar(el, rect);
@@ -2811,7 +2832,7 @@ function showMarkEditor(h, rect) {
   el.querySelectorAll('.color-dot').forEach((dot) => { dot.onclick = () => { h.color = dot.dataset.color; refresh(); }; });
   el.querySelectorAll('[data-style]').forEach((chip) => { chip.onclick = () => { h.style = chip.dataset.style; refresh(); }; });
   el.querySelector('[data-act="note"]').onclick = async () => {
-    const note = await promptDialog('批注', h.note || '', '输入批注');
+    const note = await noteEditorDialog(h.note || '');
     if (note === null) return;
     h.note = note;
     h.updatedAt = Date.now();
@@ -2819,6 +2840,14 @@ function showMarkEditor(h, rect) {
     scheduleSync();
     hideSelToolbar();
     toast('批注已保存');
+  };
+  el.querySelector('[data-act="copy"]').onclick = async () => {
+    try { await navigator.clipboard.writeText(h.text); toast('已复制'); } catch { toast('复制失败'); }
+    hideSelToolbar();
+  };
+  el.querySelector('[data-act="search"]').onclick = () => {
+    window.open(`https://www.baidu.com/s?wd=${encodeURIComponent(h.text.slice(0, 100))}`, '_blank');
+    hideSelToolbar();
   };
   el.querySelector('[data-act="del"]').onclick = async () => {
     await noteDeletion('highlight', h.id);
@@ -3118,15 +3147,17 @@ function openDrawer(kind) {
     drawer.innerHTML = `
       <div class="drawer-head"><span>标记</span><button class="icon-btn" data-close>×</button></div>
       <div class="tabs">
-        <button class="chip sel" data-tab="highlights">划线 ${R.highlights.length}</button>
+        <button class="chip sel" data-tab="highlights">划线 ${R.highlights.filter((h) => !h.note).length}</button>
+        <button class="chip" data-tab="notes">批注 ${R.highlights.filter((h) => h.note).length}</button>
         <button class="chip" data-tab="bookmarks">书签 ${R.bookmarks.length}</button>
       </div>
       <div class="drawer-body" id="marksBody"></div>`;
     const body = drawer.querySelector('#marksBody');
     const renderTab = (tab) => {
       drawer.querySelectorAll('[data-tab]').forEach((c) => c.classList.toggle('sel', c.dataset.tab === tab));
-      if (tab === 'highlights') {
-        body.innerHTML = R.highlights.length ? R.highlights.map((h) => {
+      if (tab === 'highlights' || tab === 'notes') {
+        const list = R.highlights.filter((h) => tab === 'notes' ? h.note : !h.note);
+        body.innerHTML = list.length ? list.map((h) => {
           const c = COLORS[h.color] || COLORS.yellow;
           const chap = R.toc.find((t) => t.idx === h.chapter);
           return `<div class="mark-item" data-hl="${h.id}" style="--hl-solid:${c.solid}">
@@ -3134,7 +3165,7 @@ function openDrawer(kind) {
             ${h.note ? `<div class="n">${esc(h.note)}</div>` : ''}
             <div class="m"><span>${esc(chap ? chap.title : '')}</span><button data-del-hl="${h.id}">删除</button></div>
           </div>`;
-        }).join('') : '<div class="empty">还没有划线<br/>长按选中文字就能标记</div>';
+        }).join('') : `<div class="empty">${tab === 'notes' ? '还没有批注<br/>选中文字点批注按钮添加' : '还没有划线<br/>选中文字就能标记'}</div>`;
         body.querySelectorAll('.mark-item').forEach((item) => {
           item.onclick = async (e) => {
             if (e.target.closest('[data-del-hl]')) return;
@@ -3149,7 +3180,7 @@ function openDrawer(kind) {
             await DB.deleteHighlight(btn.dataset.delHl);
             R.highlights = R.highlights.filter((x) => x.id !== btn.dataset.delHl);
             renderBasePage();
-            renderTab('highlights');
+            renderTab(tab);
           };
         });
       } else {

@@ -11,6 +11,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const NativeBridge = registerPlugin('WebDav');
+const isPC = () => !Capacitor.isNativePlatform() && window.innerWidth >= 900;
 import { App as CapApp } from '@capacitor/app';
 
 const app = document.getElementById('app');
@@ -203,8 +204,23 @@ async function renderShelf() {
   for (const b of allBooks) counts[b.id] = { bm: 0, hl: 0 };
   allBm.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].bm++; });
   allHl.forEach((x) => { if (counts[x.bookId]) counts[x.bookId].hl++; });
+  document.body.classList.toggle('pc', isPC());
   app.innerHTML = `
-    <div class="shelf">
+    <div class="shelf ${isPC() ? 'pc-layout' : ''}">
+      ${isPC() ? `<aside class="pc-sidebar">
+        <div class="pc-logo">小满阅读器</div>
+        <button class="pc-add" id="pcAddBook">添加图书</button>
+        <div class="pc-side-label">书架</div>
+        <button class="pc-side-item ${!shelfGroup ? 'active' : ''}" data-pc-group="">全部图书</button>
+        ${allBooks.some((b) => !b.group) ? `<button class="pc-side-item ${shelfGroup === '__none__' ? 'active' : ''}" data-pc-group="__none__">未分类</button>` : ''}
+        ${groups.map((g) => `<button class="pc-side-item ${shelfGroup === g ? 'active' : ''}" data-pc-group="${esc(g)}">${pinnedGroups.includes(g) ? '📌 ' : ''}${esc(g)}</button>`).join('')}
+        <button class="pc-side-item" id="pcNewGroup">＋ 新建分类</button>
+        <div class="pc-side-label">云端存储</div>
+        <button class="pc-side-item" id="pcCloud">云端书库</button>
+        <button class="pc-side-item" id="pcSync">同步设置</button>
+        <div class="pc-side-spacer"></div>
+        <button class="pc-side-item" id="pcReading">阅读统计</button>
+      </aside><div class="pc-main">` : ''}
       <div class="shelf-topbar">
         <span class="shelf-title">书架 <small>共 ${allBooks.length} 本</small></span>
         <span class="shelf-top-actions">
@@ -244,9 +260,20 @@ async function renderShelf() {
         <button data-batch="group">分组</button>
         <button data-batch="dellocal" class="danger">删除</button>
       </div>` : ''}
+    ${isPC() ? '</div>' : ''}
     </div>
-    ${bottomTabBarHtml('shelf')}`;
+    ${isPC() ? '' : bottomTabBarHtml('shelf')}`;
   bindBottomTabs();
+  if (isPC()) {
+    document.getElementById('pcAddBook').onclick = () => document.getElementById('fileInput').click();
+    document.querySelectorAll('[data-pc-group]').forEach((btn) => {
+      btn.onclick = () => { shelfGroup = btn.dataset.pcGroup; renderShelf(); };
+    });
+    document.getElementById('pcNewGroup').onclick = () => createGroup();
+    document.getElementById('pcCloud').onclick = () => { shelfTab = 'cloud'; renderCloudPage(); };
+    document.getElementById('pcReading').onclick = () => { shelfTab = 'reading'; renderReadingPage(); };
+    document.getElementById('pcSync').onclick = (e) => handleSyncButton(e.currentTarget);
+  }
   const searchInput = document.getElementById('shelfSearch');
   if (searchInput) searchInput.oninput = () => {
     const kw = searchInput.value.trim().toLowerCase();
@@ -898,10 +925,11 @@ function setStatusBarHidden(hidden) {
 }
 function renderReaderShell() {
   setStatusBarHidden(true);
+  document.body.classList.toggle('pc', isPC());
   const isPdf = R.book.format === 'pdf';
   R.barsHidden = false;
   app.innerHTML = `
-    <div class="reader" id="reader" data-theme="${settings.theme}">
+    <div class="reader ${isPC() ? 'pc-reader' : ''}" id="reader" data-theme="${settings.theme}">
       <div class="reader-bar top">
         <button class="icon-btn back-arrow" id="backBtn" aria-label="返回书架">‹</button>
         <div class="title">${esc(R.book.title)}</div>
@@ -910,7 +938,7 @@ function renderReaderShell() {
       </div>
       ${isPdf
         ? '<div class="pdf-stage" id="pdfStage"><div class="pdf-pages" id="pdfPages"></div></div>'
-        : '<div class="page-stage" id="stage"></div>'}
+        : `${isPC() ? '<aside class="pc-toc" id="pcToc"></aside>' : ''}<div class="page-stage" id="stage"></div>`}
       <div class="page-header" id="pageHeader"></div>
       <div class="bookmark-ribbon" id="bookmarkRibbon" hidden></div>
       <div class="page-footer"><span id="pageNum"></span><span id="pageClock"></span></div>
@@ -926,7 +954,7 @@ function renderReaderShell() {
           <button class="tool-btn" id="tocBtn"><span class="tool-icon">☰</span>目录</button>
           <button class="tool-btn" id="marksBtn"><span class="tool-icon">✎</span>标记</button>
           <button class="tool-btn" id="nightBtn"><span class="tool-icon">${settings.theme === 'dark' ? '☀' : '☾'}</span>${settings.theme === 'dark' ? '日间' : '夜间'}</button>
-          ${isPdf ? '' : '<button class="tool-btn" id="ttsBtn"><span class="tool-icon">🎧</span>听书</button>'}
+          ${isPdf || isPC() ? '' : '<button class="tool-btn" id="ttsBtn"><span class="tool-icon">🎧</span>听书</button>'}
           ${isPdf ? '' : '<button class="tool-btn" id="settingsBtn"><span class="tool-icon">⚙</span>设置</button>'}
         </div>
       </div>
@@ -1102,6 +1130,26 @@ function updateChrome() {
     clock.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
   updateBookmarkRibbon();
+  renderPcToc();
+}
+function renderPcToc() {
+  const el = document.getElementById('pcToc');
+  if (!el || !R.toc) return;
+  if (el.dataset.chapter === String(R.chapterIdx) && el.dataset.book === R.book.id) return;
+  el.dataset.chapter = String(R.chapterIdx);
+  el.dataset.book = R.book.id;
+  const counts = R.book.chapterWordCounts || [];
+  const total = counts.reduce((n, x) => n + x, 0) || 1;
+  let before = 0;
+  el.innerHTML = R.toc.map((t) => {
+    const pct = Math.round((before / total) * 100);
+    before += counts[t.idx] || 0;
+    return `<button class="pc-toc-item ${t.idx === R.chapterIdx ? 'active' : ''}" data-toc="${t.idx}"><span>${esc(t.title)}</span><small>${pct}%</small></button>`;
+  }).join('');
+  el.querySelectorAll('[data-toc]').forEach((btn) => {
+    btn.onclick = () => loadChapter(Number(btn.dataset.toc), 0);
+  });
+  el.querySelector('.pc-toc-item.active')?.scrollIntoView({ block: 'center' });
 }
 
 function updateBookmarkRibbon(chapter, page) {
@@ -1331,6 +1379,7 @@ function paginate(segments, extraReserve = 0) {
   };
   const fitsHtml = (html) => {
     measure.innerHTML = html;
+    if (isPC()) return measure.scrollWidth <= measure.clientWidth + 2;
     return measure.scrollHeight <= availH;
   };
   const splitToFit = (baseHtml, seg) => {
@@ -1389,7 +1438,7 @@ function healPagination() {
   if (!basePageEl || settings.flipMode === 'scroll' || !R.book || R.book.format === 'pdf') return;
   const inner = basePageEl.querySelector('.page-inner');
   if (!inner) return;
-  const overflow = inner.scrollHeight - inner.clientHeight;
+  const overflow = isPC() ? inner.scrollWidth - inner.clientWidth : inner.scrollHeight - inner.clientHeight;
   if (overflow > 4) {
     const ratio = R.pages.length ? R.pageIdx / R.pages.length : 0;
     R.pages = paginate(R.segments, overflow + 16);
@@ -2351,6 +2400,7 @@ function bindGestures(el) {
   window.addEventListener('blur', () => activePointers.clear());
 
   el.addEventListener('pointermove', async (e) => {
+    if (e.pointerType === 'mouse') return; // PC 鼠标不拖页（会黏住），靠点按/滚轮/方向键翻页
     if (selExtending && R.customSel) {
       const off = caretOffsetAt(e.clientX, e.clientY - 30);
       if (off != null && off > R.customSel.start) {
@@ -2515,7 +2565,7 @@ function showSelToolbar(rangeInfo, keepHlRow = false) {
   el.classList.add('tomato');
   el.innerHTML = `
     <div class="row actions">
-      <button data-act="listen"><span>🎧</span>从本段听</button>
+      ${isPC() ? '' : '<button data-act="listen"><span>🎧</span>从本段听</button>'}
       <button data-act="copy"><span>⧉</span>复制</button>
       <button data-act="highlight"><span>✎</span>划线</button>
       <button data-act="note"><span>✏</span>批注</button>
@@ -2553,7 +2603,7 @@ function showSelToolbar(rangeInfo, keepHlRow = false) {
     row.hidden = !row.hidden;
     positionToolbar(el, rangeInfo.rect);
   };
-  el.querySelector('[data-act="listen"]').onclick = async () => {
+  const listenBtn = el.querySelector('[data-act="listen"]'); if (listenBtn) listenBtn.onclick = async () => {
     clearCustomSel(); hideSelToolbar();
     await startTtsFrom(rangeInfo.start);
   };

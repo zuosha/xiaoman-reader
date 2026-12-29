@@ -19,7 +19,7 @@ if (!gotLock) {
   const saveCloseBehavior = (behavior) => { try { fs.writeFileSync(prefsPath(), JSON.stringify({ behavior })); } catch {} };
   function ensureTray() {
     if (tray) return;
-    const img = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAaElEQVR42u3SMQ0AIAwEwWv//2cQKQhBBKq7wGQAAAD//8QDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwB8QAB8gH9kQAAAABJRU5ErkJggg==');
+    const img = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA3UlEQVR4nO2XSxKCMBBEkeIcHsGl3ImlB3HpnWTpEbgIrrDUzEx6moykCmeZkH6dzqdC0+y9Dsyg+3Cctb7+Nrk04Y8t6BozbRQcHWc6ZMFSaWmoCZSEW3qigdJwSxfaA5GVGIiavabfWp2/MNGxIufrI2kbLye3DrUHJLjVDhlA489BUBMLz5UAKu5Jor5j+DdQtQH0nHvug5cB9CWTE0fhC49aAg3C3IT0VczApPpIwPugZOudkyxBtIlv/TqPYVQKkq6aQGkTmh4EWfNSyk0E2gNsGsi4zf8NN68n2XNapK1yZikAAAAASUVORK5CYII=');
     tray = new Tray(img);
     tray.setToolTip('小满阅读器');
     tray.setContextMenu(Menu.buildFromTemplate([

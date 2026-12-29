@@ -771,8 +771,8 @@ async function importFiles(files, targetGroup = '') {
         };
         await DB.putFile(id, buffer);
         await DB.putBook(book);
-        await doc.destroy();
         okCount++;
+        try { await doc.destroy(); } catch { /* 已导入成功，销毁失败不算导入失败 */ }
       } else if (ext === 'txt' || ext === 'epub') {
         const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file, (done, total) => progress.update({ current: doneCount + 0.7 * done / Math.max(1, total), total: files.length, title: file.name }));
         const book = {
@@ -806,6 +806,13 @@ async function importFiles(files, targetGroup = '') {
   renderShelf();
 }
 
+document.addEventListener('dragover', (e) => { if (!R.book) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if (R.book) return;
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) importFiles(files);
+});
 let pdfjsPromise = null;
 function loadPdfjs() {
   if (!pdfjsPromise) {
@@ -971,7 +978,8 @@ function bindPcTopbar() {
   if (mode) mode.onchange = async () => {
     settings.flipMode = mode.value === 'scroll' ? 'scroll' : 'smooth';
     await saveSettings();
-    await loadChapter(R.chapterIdx, 0);
+    if (R.book.format === 'pdf') { setupPdfScroll(); updateChrome(); }
+    else await loadChapter(R.chapterIdx, 0);
   };
   document.querySelectorAll('[data-pc-theme]').forEach((b) => {
     b.onclick = async () => { settings.theme = b.dataset.pcTheme; await saveSettings(); renderReaderShell(); renderBasePage(); updateChrome(); };
@@ -1012,7 +1020,7 @@ function openPcMoreSettings(anchor) {
     if (name === 'pcFont') { settings.font = value; ensureWebFont(value).catch(() => {}); }
     if (name === 'pcBold') settings.pcBold = value === '1';
     if (name === 'pcLH') settings.lineHeight = Number(value);
-    if (name === 'pcWidth') settings.pcWidth = Number(value);
+    if (name === 'pcWidth') { settings.pcWidth = Number(value); applyPcColumns(); }
     if (name === 'pcCols') { settings.pcColumns = value; applyPcColumns(); }
     if (name === 'pcSel') settings.pcSelMenu = value;
     await pcRepaginate();
@@ -1506,9 +1514,10 @@ function paginate(segments, extraReserve = 0) {
       if (measure.scrollWidth > measure.clientWidth + 2) return false;
       // 多栏溢出会被 overflow:hidden 裁掉、scrollWidth 不一定变大，逐个子元素查矩形
       const mr = measure.getBoundingClientRect();
-      for (const child of measure.children) {
-        const r = child.getBoundingClientRect();
-        if (r.right > mr.right + 2 || r.bottom > mr.bottom + 2) return false;
+      const range = document.createRange();
+      range.selectNodeContents(measure);
+      for (const r of range.getClientRects()) {
+        if (r.width && (r.right > mr.right + 2 || r.bottom > mr.bottom + 2)) return false;
       }
       return true;
     }
@@ -1529,7 +1538,7 @@ function paginate(segments, extraReserve = 0) {
     if (seg.text.length - lo < 12 && lo > 12) lo = seg.text.length - 12;
     return [
       { ...seg, text: seg.text.slice(0, lo), end: false },
-      { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: false },
+      { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: true },
     ];
   };
   const pages = [];
@@ -2669,6 +2678,7 @@ function bindGestures(el) {
 
 document.addEventListener('keydown', (e) => {
   if (!R.book) return;
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
   if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); turnPage(1); }
   else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); turnPage(-1); }
   else if (e.key === 'Escape') closePanels();
@@ -2980,13 +2990,12 @@ document.addEventListener('selectionchange', () => {
   document._selTimer = setTimeout(() => {
     const info = currentSelectionRange();
     if (info) showSelToolbar(info);
-    else if (selToolbarEl && !selToolbarEl.contains(document.activeElement)) hideSelToolbar();
+    // 选区变化不隐藏卡片，只在点击其他区域或翻页时消失
   }, 350);
 });
 document.addEventListener('pointerdown', (e) => {
   if (selToolbarEl && !selToolbarEl.contains(e.target) && !e.target.closest('mark.hl')) hideSelToolbar();
 });
-document.addEventListener('wheel', () => { if (selToolbarEl) hideSelToolbar(); }, { passive: true });
 document.addEventListener('contextmenu', (e) => {
   if (!isPC() || settings.pcSelMenu !== 'right' || !R.book) return;
   const info = currentSelectionRange();
@@ -3445,13 +3454,15 @@ async function setupPdfScroll() {
   const stage = document.getElementById('pdfStage');
   const wrap = document.getElementById('pdfPages');
   if (!stage || !wrap || !R.pdfDoc) return;
-  const fitWidth = Math.min(stage.clientWidth - 20, 900);
+  const flip = settings.flipMode !== 'scroll';
+  stage.classList.toggle('pdf-flip', flip);
+  const fitWidth = flip ? Math.min(stage.clientWidth - 40, (stage.clientHeight - 30) * 0.75, 900) : Math.min(stage.clientWidth - 20, 900);
   wrap.innerHTML = '';
   const first = await R.pdfDoc.getPage(1);
   const vp1 = first.getViewport({ scale: 1 });
   const estHeight = fitWidth * (vp1.height / vp1.width);
   first.cleanup();
-  for (let i = 1; i <= R.pdfDoc.numPages; i++) {
+  for (let i = flip ? R.pdfPage : 1; i <= (flip ? R.pdfPage : R.pdfDoc.numPages); i++) {
     const holder = document.createElement('div');
     holder.className = 'pdf-page-holder';
     holder.dataset.page = i;
@@ -3523,7 +3534,7 @@ async function turnPdfPage(dir) {
   if (next === R.pdfPage) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
   setBarsHidden(true);
   R.pdfPage = next;
-  gotoPdfPage(next);
+  if (settings.flipMode !== 'scroll') setupPdfScroll(); else gotoPdfPage(next);
   updateChrome();
   saveProgress();
 }

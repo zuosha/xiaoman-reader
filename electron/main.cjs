@@ -85,7 +85,7 @@ if (!gotLock) {
         ],
       },
     ];
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    Menu.setApplicationMenu(null); // 不要文件/编辑/查看/帮助菜单栏
   }
 
   function createWindow() {
@@ -95,7 +95,7 @@ if (!gotLock) {
       minWidth: 800,
       minHeight: 600,
       title: '小满阅读器',
-      autoHideMenuBar: false,
+      autoHideMenuBar: true,
       backgroundColor: '#f5efe0',
       show: false,
       webPreferences: {
@@ -171,6 +171,22 @@ if (!gotLock) {
     if (isDev) win.loadURL(`http://localhost:5173/#read=${encodeURIComponent(bookId)}`);
     else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { hash: `read=${encodeURIComponent(bookId)}` });
     return true;
+  });
+  ipcMain.handle('shelf:show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    else { mainWindow.show(); mainWindow.focus(); }
+    return true;
+  });
+  ipcMain.handle('image:save-as', async (event, { dataUrl }) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: '保存图片', defaultPath: 'xiaoman-image.jpg',
+      filters: [{ name: '图片', extensions: ['jpg', 'png'] }],
+    });
+    if (canceled || !filePath) return { saved: false };
+    const base64 = String(dataUrl).split(',')[1] || '';
+    fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+    return { saved: true, path: filePath };
   });
   ipcMain.handle('reader:close', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close();

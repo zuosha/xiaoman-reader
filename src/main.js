@@ -1074,7 +1074,10 @@ function renderReaderShell() {
       </div>
     </div>`;
   stageEl = document.getElementById('stage');
-  document.getElementById('backBtn').onclick = closeReader;
+  document.getElementById('backBtn').onclick = () => {
+    if (isPC() && window.xiaomanDesktop?.showShelf) { saveProgress(); window.xiaomanDesktop.showShelf(); }
+    else closeReader();
+  };
   const tocBtnEl = document.getElementById('tocBtn'); if (tocBtnEl) tocBtnEl.onclick = () => openDrawer('toc');
   document.getElementById('marksBtn').onclick = () => openDrawer('marks');
   document.getElementById('bookmarkBtn').onclick = addBookmark;
@@ -1315,7 +1318,7 @@ function chapterSegments(title, text) {
       checkedFirstPara = true;
     } else if (para.startsWith('[[H]]')) {
       const hText = para.slice(5);
-      const isCap = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(hText.trim());
+      const isCap = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]+(?:[-—–.][0-9]+)?(?=[\s:：、]|$)/.test(hText.trim());
       if (!checkedFirstPara && hText.trim() && normalizeTitle(hText) === normalizeTitle(title)) {
         segments.push({ text: para, start: offset, kind: 'hidden' }); // 首段标题与章标题重复，隐藏
       } else {
@@ -1332,7 +1335,7 @@ function chapterSegments(title, text) {
     } else {
       const t = para.trim();
       // 旧书没打标题标记：短、无句末标点的段落多半是小标题（仅 epub）
-      const isCaption = /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(t);
+      const isCaption = t.length <= 60 && /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]+(?:[-—–.][0-9]+)?(?=[\s:：、]|$)/.test(t) && !/[。！？]/.test(t);
       const wholeLink = (R.chapterLinks[R.chapterIdx] || []).some((l) => l.start <= offset && l.end >= offset + para.length);
       const looksHeading = !wholeLink && R.book && R.book.format === 'epub' && t.length >= 2 && t.length <= 18
         && !isCaption
@@ -1499,7 +1502,16 @@ function paginate(segments, extraReserve = 0) {
   };
   const fitsHtml = (html) => {
     measure.innerHTML = html;
-    if (isPC()) return measure.scrollWidth <= measure.clientWidth + 2;
+    if (isPC()) {
+      if (measure.scrollWidth > measure.clientWidth + 2) return false;
+      // 多栏溢出会被 overflow:hidden 裁掉、scrollWidth 不一定变大，逐个子元素查矩形
+      const mr = measure.getBoundingClientRect();
+      for (const child of measure.children) {
+        const r = child.getBoundingClientRect();
+        if (r.right > mr.right + 2 || r.bottom > mr.bottom + 2) return false;
+      }
+      return true;
+    }
     return measure.scrollHeight <= availH;
   };
   const splitToFit = (baseHtml, seg) => {
@@ -1637,8 +1649,9 @@ function renderBasePage() {
   page.classList.toggle('scroll-mode', settings.flipMode === 'scroll');
   applyTextStyle(page);
   applyPageBg(page);
+  const keepScroll = settings.flipMode === 'scroll' ? page.scrollTop : 0;
   page.innerHTML = pageHtml(R.pages[R.pageIdx] || []);
-  page.scrollTop = 0;
+  page.scrollTop = keepScroll;
   bindMarkClicks(page);
 }
 
@@ -1650,18 +1663,19 @@ function openImageViewer(src) {
   document.body.appendChild(v);
   const img = v.querySelector('img');
   let timer = null;
-  img.addEventListener('pointerdown', () => {
-    timer = setTimeout(async () => {
-      try {
-        if (Capacitor.isNativePlatform()) {
-          await NativeBridge.saveImage({ dataUrl: src });
-          toast('图片已保存到相册');
-        } else {
-          const a = document.createElement('a');
-          a.href = src; a.download = 'xiaoman-image.jpg'; a.click();
-          toast('图片已保存');
-        }
-      } catch (err) { toast(`保存失败：${err.message || err}`); }
+  img.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    timer = setTimeout(() => {
+      document.querySelector('.img-save-btn')?.remove();
+      const btn = document.createElement('button');
+      btn.className = 'img-save-btn';
+      btn.textContent = '保存图片';
+      v.appendChild(btn);
+      btn.onclick = async (ev) => {
+        ev.stopPropagation(); btn.remove();
+        try { await NativeBridge.saveImage({ dataUrl: src }); toast('图片已保存到相册'); }
+        catch (err) { toast(`保存失败：${err.message || err}`); }
+      };
     }, 550);
   });
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
@@ -1679,7 +1693,10 @@ function openImageViewer(src) {
       ev.stopPropagation(); m.remove();
       try {
         if (Capacitor.isNativePlatform()) { await NativeBridge.saveImage({ dataUrl: src }); toast('图片已保存到相册'); }
-        else { const a = document.createElement('a'); a.href = src; a.download = 'xiaoman-image.jpg'; a.click(); toast('图片已保存'); }
+        else if (window.xiaomanDesktop?.saveImageAs) {
+          const r = await window.xiaomanDesktop.saveImageAs({ dataUrl: src });
+          if (r && r.saved) toast(`图片已保存到 ${r.path}`);
+        } else { const a = document.createElement('a'); a.href = src; a.download = 'xiaoman-image.jpg'; a.click(); toast('图片已保存'); }
       } catch (err) { toast(`保存失败：${err.message || err}`); }
     };
     setTimeout(() => document.addEventListener('pointerdown', () => m.remove(), { once: true }), 0);
@@ -2605,7 +2622,7 @@ function bindGestures(el) {
     // 下拉添加/取消书签（左右翻页模式与 PDF；上下滚动模式不触发以免冲突）
     const dy = e.clientY - startY;
     const dxTotal = e.clientX - startX;
-    if (dy > 64 && Math.abs(dy) > Math.abs(dxTotal) * 1.5
+    if (e.pointerType !== 'mouse' && dy > 64 && Math.abs(dy) > Math.abs(dxTotal) * 1.5
         && (R.book.format === 'pdf' || settings.flipMode !== 'scroll')) {
       addBookmark(true);
       return;
@@ -2630,7 +2647,19 @@ function bindGestures(el) {
 
   let wheelLock = 0;
   el.addEventListener('wheel', (e) => {
-    if (!R.book || settings.flipMode === 'scroll' && R.book.format !== 'pdf') return;
+    if (!R.book) return;
+    if (settings.flipMode === 'scroll' && R.book.format !== 'pdf') {
+      const page = basePageEl;
+      const now = Date.now();
+      if (page && e.deltaY > 0 && page.scrollTop + page.clientHeight >= page.scrollHeight - 6 && now - wheelLock > 800) {
+        wheelLock = now;
+        if (R.chapterIdx < R.toc.length - 1) loadChapter(R.chapterIdx + 1, 0);
+      } else if (page && e.deltaY < 0 && page.scrollTop <= 2 && now - wheelLock > 800) {
+        wheelLock = now;
+        if (R.chapterIdx > 0) loadChapter(R.chapterIdx - 1, 0, true);
+      }
+      return;
+    }
     const now = Date.now();
     if (now - wheelLock < 450 || Math.abs(e.deltaY) < 24) return;
     wheelLock = now;

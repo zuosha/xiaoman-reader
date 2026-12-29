@@ -533,3 +533,8 @@ body.pc .reader.pc-toc-hidden .page-header, body.pc .reader.pc-toc-hidden .page-
 body.pc .page.scroll-mode .page-inner { column-count: 1; max-width: var(--pc-width, 1000px); margin: 0 auto; }
 .mark-item .n { white-space: pre-wrap; }
 .sel-card .sel-note { white-space: pre-wrap; color: #555; font-size: 13px; max-width: 300px; }
+
+body.pc .settings.edit-book { left: 50%; right: auto; top: 50%; bottom: auto; transform: translate(-50%, -50%); width: 520px; max-width: 92vw; border-radius: 16px; }
+body.pc .reader-bar.bottom { display: none; }
+body.pc .page { padding-top: 34px; }
+.img-save-btn { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); background: #fff; color: #333; border: none; border-radius: 999px; padding: 12px 34px; font-size: 16px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }

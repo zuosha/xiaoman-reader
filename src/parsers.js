@@ -190,8 +190,10 @@ function htmlToParagraphs(html) {
     const p = extractBlock(el);
     if (p.text) {
       // 小标题（h2-h6）打标记，阅读时凸显；h1 多为章标题不标记；图注单独标记不凸显
-      if (el.tagName === 'FIGCAPTION' || /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]/.test(p.text)) p.text = `[[CAP]]${p.text}`;
-      else if (/^H[2-6]$/.test(el.tagName)) p.text = `[[H]]${p.text}`;
+      const isCap = p.text.length <= 60 && !/[。！？]/.test(p.text)
+        && (el.tagName === 'FIGCAPTION' || /^(图|表|Figure|Fig\.|Table)\s*[0-9一二三四五六七八九十]+(?:[-—–.][0-9]+)?(?=[\s:：、]|$)/.test(p.text));
+      if (isCap) { p.text = `[[CAP]]${p.text}`; (p.links||[]).forEach(l=>{l.start+=7;l.end+=7;}); }
+      else if (/^H[2-6]$/.test(el.tagName)) { p.text = `[[H]]${p.text}`; (p.links||[]).forEach(l=>{l.start+=5;l.end+=5;}); }
       paras.push(p);
     }
   });

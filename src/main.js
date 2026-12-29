@@ -228,14 +228,13 @@ async function renderShelf() {
         <button class="pc-add" id="pcAddBook">添加图书</button>
         <div class="pc-side-label">书架</div>
         <button class="pc-side-item ${!shelfGroup ? 'active' : ''}" data-pc-group="">全部图书</button>
-        ${allBooks.some((b) => !b.group) ? `<button class="pc-side-item ${shelfGroup === '__none__' ? 'active' : ''}" data-pc-group="__none__">未分类</button>` : ''}
+        ${allBooks.some((b) => !b.group) ? `<button class="pc-side-item ${shelfGroup === '__none__' ? 'active' : ''}" data-pc-group="__none__">未分组</button>` : ''}
         ${groups.map((g) => `<button class="pc-side-item ${shelfGroup === g ? 'active' : ''}" data-pc-group="${esc(g)}">${pinnedGroups.includes(g) ? '📌 ' : ''}${esc(g)}</button>`).join('')}
-        <button class="pc-side-item" id="pcNewGroup">＋ 新建分类</button>
+        <button class="pc-side-item" id="pcNewGroup">＋ 新建分组</button>
         <div class="pc-side-label">云端存储</div>
         <button class="pc-side-item" id="pcCloud">云端书库</button>
-        <button class="pc-side-item" id="pcSync">同步设置</button>
-        <div class="pc-side-spacer"></div>
         <button class="pc-side-item" id="pcReading">阅读统计</button>
+        <button class="pc-side-item" id="pcSync">同步设置</button>
       </aside><div class="pc-main">` : ''}
       <div class="shelf-topbar">
         <span class="shelf-title">书架 <small>共 ${allBooks.length} 本</small></span>
@@ -274,6 +273,7 @@ async function renderShelf() {
       ${shelfBatch.on ? `<div class="batch-bar">
         <span id="batchCount">已选 ${shelfBatch.selected.size} 本</span>
         <button data-batch="group">分组</button>
+        <button data-batch="export">导出</button>
         <button data-batch="dellocal" class="danger">删除</button>
       </div>` : ''}
     ${isPC() ? '</div>' : ''}
@@ -512,7 +512,11 @@ async function handleBatchAction(action, books) {
   const selected = books.filter((b) => shelfBatch.selected.has(b.id));
   if (!selected.length) { toast('先选几本书'); return; }
   try {
-    if (action === 'group') {
+    if (action === 'export') {
+      let ok = 0;
+      for (const b of selected) { if (await exportBookFile(b)) ok++; }
+      toast(`已导出 ${ok} 本`);
+    } else if (action === 'group') {
       const g = await pickGroup();
       if (g === null) return;
       for (const b of selected) { b.group = g; b.updatedAt = Date.now(); await DB.putBook(b); }
@@ -585,6 +589,7 @@ function openBookMenu(book, anchor) {
   menu.className = 'popup-menu';
   menu.innerHTML = `
     <button data-act="edit">编辑书名和作者</button>
+    <button data-act="export">导出原始文件</button>
     ${book.format === 'pdf' ? '' : '<button data-act="resplit">重新识别目录</button>'}
     <button data-act="pin">${book.pinned ? '取消置顶' : '置顶书籍'}</button>
     <button data-act="group">移动到分组${book.group ? '（当前：' + esc(book.group) + '）' : ''}</button>
@@ -598,6 +603,7 @@ function openBookMenu(book, anchor) {
   menu.style.top = `${Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 12)}px`;
   menu.style.left = `${clamp(r.right - menu.offsetWidth, 8, window.innerWidth - menu.offsetWidth - 8)}px`;
   menu.querySelector('[data-act="edit"]').onclick = () => openEditBook(book);
+  menu.querySelector('[data-act="export"]').onclick = async () => { closePanels(); if (await exportBookFile(book)) toast('已导出'); };
   const resplitBtn = menu.querySelector('[data-act="resplit"]');
   if (resplitBtn) resplitBtn.onclick = () => { closePanels(); resplitToc(book); };
   menu.querySelector('[data-act="pin"]').onclick = async () => {
@@ -747,6 +753,22 @@ async function resplitToc(book) {
   }
 }
 
+async function exportBookFile(book) {
+  try {
+    let blob = null; let name = book.title;
+    const orig = await DB.getFile(book.id).catch(() => null);
+    if (orig) { blob = new Blob([orig]); name += '.' + book.format; }
+    else if (book.format === 'txt') {
+      const parts = [];
+      await DB.eachChapter(book.id, (c) => parts.push(c.title + '\n\n' + c.text));
+      blob = new Blob([parts.join('\n\n')], { type: 'text/plain' }); name += '.txt';
+    } else { toast(`《${book.title}》是旧版导入的、没存原始文件，重新导入后可导出`); return false; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]/g, '_');
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    return true;
+  } catch (err) { toast(`导出失败：${err.message || err}`); return false; }
+}
 async function importFiles(files, targetGroup = '') {
   if (!files.length) return;
   const progress = showProgressModal('导入书籍');
@@ -785,6 +807,7 @@ async function importFiles(files, targetGroup = '') {
           (done, total) => progress.update({ current: doneCount + 0.7 + 0.3 * done / Math.max(1, total), total: files.length, title: file.name }),
         );
         await DB.putBook(book);
+        try { await DB.putFile(id, await file.arrayBuffer()); } catch { /* 原始文件存失败不影响导入 */ }
         okCount++;
       } else {
         failCount++;
@@ -798,7 +821,6 @@ async function importFiles(files, targetGroup = '') {
     }
     doneCount++;
     progress.update({ current: doneCount, total: files.length, title: file.name });
-    await new Promise((r) => setTimeout(r, 30)); // 让出主线程，大文件批量导入不卡死界面
   }
   progress.close();
   toast(failCount ? `导入完成：成功 ${okCount} 本，失败 ${failCount} 本` : `导入完成，共 ${okCount} 本`);
@@ -806,12 +828,23 @@ async function importFiles(files, targetGroup = '') {
   renderShelf();
 }
 
-document.addEventListener('dragover', (e) => { if (!R.book) e.preventDefault(); });
+document.addEventListener('dragover', (e) => {
+  if (R.book) return;
+  e.preventDefault();
+  if (!document.querySelector('.drop-overlay')) {
+    const o = document.createElement('div');
+    o.className = 'drop-overlay';
+    o.innerHTML = `<div class="drop-box">松开鼠标，导入书籍${shelfGroup && shelfGroup !== '__none__' ? `到分组「${esc(shelfGroup)}」` : ''}<br/><small>支持 txt / epub / pdf，可多选</small></div>`;
+    document.body.appendChild(o);
+  }
+});
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.querySelector('.drop-overlay')?.remove(); });
 document.addEventListener('drop', (e) => {
+  document.querySelector('.drop-overlay')?.remove();
   if (R.book) return;
   e.preventDefault();
   const files = [...(e.dataTransfer?.files || [])];
-  if (files.length) importFiles(files);
+  if (files.length) importFiles(files, shelfGroup && shelfGroup !== '__none__' ? shelfGroup : '');
 });
 let pdfjsPromise = null;
 function loadPdfjs() {
@@ -972,6 +1005,7 @@ function bindPcTopbar() {
     const hidden = toc.style.display === 'none';
     toc.style.display = hidden ? '' : 'none';
     reader.classList.toggle('pc-toc-hidden', !hidden);
+    setTimeout(() => { if (settings.flipMode !== 'scroll' && R.book?.format !== 'pdf') pcRepaginate(); }, 300);
     pcRepaginate();
   };
   const mode = document.getElementById('pcReadMode');
@@ -1322,7 +1356,7 @@ function chapterSegments(title, text) {
     // 以前按句切块渲染成多个 <p>，段落中间会出现假换行
     const imgMatch = para.match(/^\[\[IMG:(.+)\]\]$/);
     if (para.startsWith('[[CAP]]')) {
-      segments.push({ text: para.slice(7), start: offset + 7, kind: 'caption', first: true, end: true });
+      segments.push({ text: para.slice(7), start: offset + 7, kind: para.length <= 67 ? 'caption' : 'para', first: true, end: true });
       checkedFirstPara = true;
     } else if (para.startsWith('[[H]]')) {
       const hText = para.slice(5);
@@ -2463,7 +2497,7 @@ function animateFlip(flip, from, to, done) {
 
 async function turnPage(dir) {
   if (!R.book || R.flipping) return;
-  setBarsHidden(true); // 滑动/点按页面翻页：隐藏功能区
+  setBarsHidden(true); hideSelToolbar(); // 翻页隐藏功能区与选字卡片
   if (R.book.format === 'pdf') return turnPdfPage(dir);
   const pos = await targetPosition(dir);
   if (!pos) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
@@ -3456,19 +3490,20 @@ async function setupPdfScroll() {
   if (!stage || !wrap || !R.pdfDoc) return;
   const flip = settings.flipMode !== 'scroll';
   stage.classList.toggle('pdf-flip', flip);
-  const fitWidth = flip ? Math.min(stage.clientWidth - 40, (stage.clientHeight - 30) * 0.75, 900) : Math.min(stage.clientWidth - 20, 900);
+  const zoom = R.pdfZoom || 1;
+  const fitWidth = (flip ? Math.min((stage.clientWidth - 60) / 2, (stage.clientHeight - 30) * 0.72, 760) : Math.min(stage.clientWidth - 20, 900)) * zoom;
   wrap.innerHTML = '';
   const first = await R.pdfDoc.getPage(1);
   const vp1 = first.getViewport({ scale: 1 });
   const estHeight = fitWidth * (vp1.height / vp1.width);
   first.cleanup();
-  for (let i = flip ? R.pdfPage : 1; i <= (flip ? R.pdfPage : R.pdfDoc.numPages); i++) {
+  for (let i = flip ? R.pdfPage : 1; i <= (flip ? Math.min(R.pdfPage + 1, R.pdfDoc.numPages) : R.pdfDoc.numPages); i++) {
     const holder = document.createElement('div');
     holder.className = 'pdf-page-holder';
     holder.dataset.page = i;
     holder.style.width = `${fitWidth}px`;
     holder.style.height = `${estHeight}px`;
-    holder.innerHTML = `<div class="pdf-page-num">${i}</div>`;
+    holder.innerHTML = `<div class="pdf-page-num">${i}</div>${R.bookmarks.some((b) => b.chapter === i - 1) ? '<div class="bookmark-ribbon in-page"></div>' : ''}`;
     wrap.appendChild(holder);
   }
   if (pdfObserver) pdfObserver.disconnect();
@@ -3495,6 +3530,47 @@ async function setupPdfScroll() {
     }
   };
   gotoPdfPage(R.pdfPage, true);
+  bindPdfExtras(stage);
+}
+function bindPdfExtras(stage) {
+  if (!stage) return;
+  if (stage._extrasBound) { updatePdfPageInput(); return; }
+  stage._extrasBound = true;
+  const bar = document.createElement('div');
+  bar.className = 'pdf-page-jump';
+  bar.innerHTML = `<input id="pdfPageInput" type="number" min="1" value="${R.pdfPage}" /> / <span id="pdfPageTotal">${R.pdfDoc.numPages}</span> 页`;
+  stage.parentElement.appendChild(bar);
+  bar.querySelector('input').onchange = (e) => {
+    const n = clamp(parseInt(e.target.value, 10) || 1, 1, R.pdfDoc.numPages);
+    R.pdfPage = n;
+    if (settings.flipMode !== 'scroll') setupPdfScroll(); else gotoPdfPage(n);
+    updateChrome(); saveProgress();
+  };
+  stage.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    R.pdfZoom = clamp((R.pdfZoom || 1) * (e.deltaY < 0 ? 1.15 : 0.87), 0.4, 3);
+    clearTimeout(stage._zoomT);
+    stage._zoomT = setTimeout(() => setupPdfScroll(), 180);
+  }, { passive: false });
+  let pan = null;
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    pan = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop };
+    stage.classList.add('panning');
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!pan) return;
+    stage.scrollLeft = pan.sl - (e.clientX - pan.x);
+    stage.scrollTop = pan.st - (e.clientY - pan.y);
+  });
+  ['pointerup', 'pointercancel'].forEach((ev) => stage.addEventListener(ev, () => { pan = null; stage.classList.remove('panning'); }));
+}
+function updatePdfPageInput() {
+  const input = document.getElementById('pdfPageInput');
+  if (input && document.activeElement !== input) input.value = R.pdfPage;
+  const total = document.getElementById('pdfPageTotal');
+  if (total && R.pdfDoc) total.textContent = R.pdfDoc.numPages;
 }
 
 async function renderPdfHolder(holder, fitWidth) {
@@ -3530,7 +3606,8 @@ function gotoPdfPage(pageNum, instant = false) {
 }
 
 async function turnPdfPage(dir) {
-  const next = clamp(R.pdfPage + dir, 1, R.pdfDoc.numPages);
+  const step = settings.flipMode !== 'scroll' ? 2 : 1;
+  const next = clamp(R.pdfPage + dir * step, 1, R.pdfDoc.numPages);
   if (next === R.pdfPage) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
   setBarsHidden(true);
   R.pdfPage = next;

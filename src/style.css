@@ -447,7 +447,7 @@ img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 .pin-badge { position: absolute; top: 4px; left: 4px; font-size: 13px; background: rgba(255,251,240,.92); border-radius: 6px; padding: 1px 4px; z-index: 3; }
 .cover-wrap { position: relative; }
 .book-img { max-height: 40vh; cursor: zoom-in; }
-.page p:has(> a.fn-link) { text-indent: 0 !important; }
+.page p:has(> a.fn-link:only-child) { text-indent: 0 !important; }
 .img-viewer { position: fixed; inset: 0; z-index: 300; background: rgba(10,10,12,.94); display: flex; align-items: center; justify-content: center; }
 .img-viewer img { max-width: 100vw; max-height: 100vh; object-fit: contain; -webkit-touch-callout: none; user-select: none; }
 .img-viewer-tip { position: absolute; bottom: calc(18px + env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center; color: rgba(255,255,255,.75); font-size: 13px; }
@@ -540,3 +540,25 @@ body.pc .page { padding-top: 34px; }
 .img-save-btn { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); background: #fff; color: #333; border: none; border-radius: 999px; padding: 12px 34px; font-size: 16px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 
 #pdfStage.pdf-flip { overflow: hidden; display: flex; align-items: flex-start; justify-content: center; }
+
+/* 0.1.42 */
+.pc-sidebar { background: #f3ead9; border-right: 1px solid #e3d5bd; }
+.pc-logo { color: #8a4b1d; }
+.pc-add { border-color: #c96a1e; color: #a3540f; background: #fff8ee; }
+.pc-side-item { color: #5b4a36; border-radius: 10px; }
+.pc-side-item:hover { background: #eadfc8; }
+.pc-side-item.active { background: #e8d3ae; color: #7a3f0e; }
+.pc-side-label { color: #a08b6d; }
+.book-menu button:hover, .menu button:hover { background: #f3ead9; }
+.drop-overlay { position: fixed; inset: 0; z-index: 500; background: rgba(60,40,20,.35); display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.drop-box { border: 3px dashed #c96a1e; border-radius: 20px; background: #fff8ee; color: #7a3f0e; padding: 48px 72px; font-size: 22px; text-align: center; line-height: 1.7; }
+.pc-toc { transition: width .28s ease, opacity .28s ease, margin .28s ease; resize: horizontal; overflow: auto; min-width: 180px; max-width: 480px; }
+.pc-toc-hidden .pc-toc { width: 0 !important; min-width: 0; opacity: 0; padding: 0; border: none; }
+#pdfStage { cursor: grab; }
+#pdfStage.panning { cursor: grabbing; }
+#pdfStage.pdf-flip { overflow: auto; }
+#pdfStage.pdf-flip .pdf-pages { display: flex; flex-direction: row; gap: 18px; justify-content: center; align-items: flex-start; }
+.pdf-page-holder { position: relative; }
+.pdf-page-jump { position: absolute; left: 16px; bottom: 16px; z-index: 60; background: rgba(255,248,238,.95); border: 1px solid #e3d5bd; border-radius: 999px; padding: 6px 14px; font-size: 14px; color: #5b4a36; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
+.pdf-page-jump input { width: 56px; border: none; background: transparent; text-align: center; font-size: 14px; outline: none; }
+body.pc .reading-page, body.pc .stats-page { max-width: 1100px; margin: 0 auto; padding: 28px 36px; }

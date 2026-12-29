@@ -179,7 +179,7 @@ if (!gotLock) {
   });
   ipcMain.handle('image:save-as', async (event, { dataUrl }) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath } = await dialog.showSaveDialog({
       title: '保存图片', defaultPath: 'xiaoman-image.jpg',
       filters: [{ name: '图片', extensions: ['jpg', 'png'] }],
     });

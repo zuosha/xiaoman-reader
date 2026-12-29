@@ -562,3 +562,18 @@ body.pc .page { padding-top: 34px; }
 .pdf-page-jump { position: absolute; left: 16px; bottom: 16px; z-index: 60; background: rgba(255,248,238,.95); border: 1px solid #e3d5bd; border-radius: 999px; padding: 6px 14px; font-size: 14px; color: #5b4a36; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
 .pdf-page-jump input { width: 56px; border: none; background: transparent; text-align: center; font-size: 14px; outline: none; }
 body.pc .reading-page, body.pc .stats-page { max-width: 1100px; margin: 0 auto; padding: 28px 36px; }
+
+/* 0.1.43 */
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: #b9a888; border-radius: 6px; min-height: 64px; max-height: 64px; }
+*::-webkit-scrollbar-track { background: transparent; }
+.pc-toc { position: relative; resize: none; }
+.pc-toc-resize { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: ew-resize; }
+.pc-toc-resize:hover { background: rgba(201,106,30,.35); }
+body.pc .book-menu-btn { display: none !important; }
+.book-menu button:hover, .popup-menu button:hover { background: #c96a1e !important; color: #fff !important; }
+.pc-main-nav { display: flex; gap: 10px; margin-bottom: 18px; }
+.pc-main-nav button { border: 1px solid #e3d5bd; background: #fff8ee; color: #5b4a36; border-radius: 999px; padding: 8px 20px; font-size: 15px; cursor: pointer; }
+.pc-main-nav button:hover { background: #eadfc8; }
+.pc-main-nav button.active { background: #c96a1e; color: #fff; border-color: #c96a1e; }
+.pdf-page-jump button { border: none; background: #eadfc8; border-radius: 999px; padding: 2px 12px; cursor: pointer; }

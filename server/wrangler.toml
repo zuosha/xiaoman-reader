@@ -1,0 +1,11 @@
+name = "xiaoman-reader-api"
+main = "worker.js"
+compatibility_date = "2026-12-29"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xiaoman-reader"
+database_id = "REPLACE_WITH_D1_ID"
+
+# 部署后在 Cloudflare 后台设置 Secrets:
+# JWT_SECRET（随机长字符串）、RESEND_API_KEY、MAIL_FROM（如 noreply@xiaomanreader.cn）

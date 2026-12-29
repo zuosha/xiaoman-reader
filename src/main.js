@@ -96,7 +96,7 @@ async function loadCustomFont() {
 
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'sans', theme: 'paper',
-  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto', pcBold: false, pcWidth: 1000, pcSelMenu: 'auto',
+  flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto', pcBold: false, pcWidth: 1000, pcSelMenu: 'auto', pdfDouble: true,
   ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0,
 };
 
@@ -340,7 +340,7 @@ async function renderShelf() {
   app.querySelectorAll('.book-card[data-id]').forEach((card) => {
     const book = books.find((b) => b.id === card.dataset.id);
     if (!book) return;
-    card.oncontextmenu = (e) => e.preventDefault();
+    card.oncontextmenu = (e) => { e.preventDefault(); if (isPC()) openBookMenu(book, card); };
     card.ondragstart = (e) => e.preventDefault();
     let pressTimer = null;
     let longPressedAt = 0;
@@ -357,8 +357,16 @@ async function renderShelf() {
       }, 500);
     });
     ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => card.addEventListener(ev, () => clearTimeout(pressTimer)));
-    card.onclick = () => {
+    card.onclick = (e) => {
       if (Date.now() - longPressedAt < 600) return; // 长按刚进入多选，松手这次点击不算
+      if (isPC() && (e.ctrlKey || e.metaKey)) {
+        shelfBatch.on = true;
+        if (shelfBatch.selected.has(book.id)) shelfBatch.selected.delete(book.id);
+        else shelfBatch.selected.add(book.id);
+        if (!shelfBatch.selected.size) shelfBatch.on = false;
+        renderShelf();
+        return;
+      }
       if (shelfBatch.on) {
         if (shelfBatch.selected.has(book.id)) shelfBatch.selected.delete(book.id);
         else shelfBatch.selected.add(book.id);
@@ -1016,7 +1024,7 @@ function bindPcTopbar() {
     else await loadChapter(R.chapterIdx, 0);
   };
   document.querySelectorAll('[data-pc-theme]').forEach((b) => {
-    b.onclick = async () => { settings.theme = b.dataset.pcTheme; await saveSettings(); renderReaderShell(); renderBasePage(); updateChrome(); };
+    b.onclick = async () => { settings.theme = b.dataset.pcTheme; await saveSettings(); renderReaderShell(); if (R.book.format === 'pdf') setupPdfScroll(); else renderBasePage(); updateChrome(); };
   });
   const fontStep = async (d) => {
     settings.fontSize = clamp(settings.fontSize + d, 14, 28);
@@ -1314,6 +1322,19 @@ function renderPcToc() {
     btn.onclick = () => loadChapter(Number(btn.dataset.toc), 0);
   });
   el.querySelector('.pc-toc-item.active')?.scrollIntoView({ block: 'center' });
+  if (!el.querySelector('.pc-toc-resize')) {
+    const handle = document.createElement('div');
+    handle.className = 'pc-toc-resize';
+    el.appendChild(handle);
+    handle.onpointerdown = (e) => {
+      e.preventDefault();
+      const startX = e.clientX; const startW = el.offsetWidth;
+      const move = (ev) => { el.style.width = `${clamp(startW + ev.clientX - startX, 180, 520)}px`; };
+      const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); if (settings.flipMode !== 'scroll' && R.book?.format !== 'pdf') pcRepaginate(); };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    };
+  }
 }
 
 function updateBookmarkRibbon(chapter, page) {
@@ -1348,7 +1369,7 @@ function normalizeTitle(t) {
 
 function chapterSegments(title, text) {
   const full = `${title}\n${text}`;
-  const segments = [{ text: title, start: 0, kind: 'title' }];
+  const segments = title ? [{ text: title, start: 0, kind: 'title' }] : [];
   let offset = title.length + 1;
   let checkedFirstPara = false;
   for (const para of text.split('\n')) {
@@ -1572,7 +1593,7 @@ function paginate(segments, extraReserve = 0) {
     if (seg.text.length - lo < 12 && lo > 12) lo = seg.text.length - 12;
     return [
       { ...seg, text: seg.text.slice(0, lo), end: false },
-      { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: true },
+      { ...seg, text: seg.text.slice(lo), start: seg.start + lo, first: false },
     ];
   };
   const pages = [];
@@ -1738,7 +1759,7 @@ function openImageViewer(src) {
         if (Capacitor.isNativePlatform()) { await NativeBridge.saveImage({ dataUrl: src }); toast('图片已保存到相册'); }
         else if (window.xiaomanDesktop?.saveImageAs) {
           const r = await window.xiaomanDesktop.saveImageAs({ dataUrl: src });
-          if (r && r.saved) toast(`图片已保存到 ${r.path}`);
+          if (r && r.saved) toast(`图片已保存到 ${r.path}`); else if (r && r.error) toast(`保存失败：${r.error}`);
         } else { const a = document.createElement('a'); a.href = src; a.download = 'xiaoman-image.jpg'; a.click(); toast('图片已保存'); }
       } catch (err) { toast(`保存失败：${err.message || err}`); }
     };
@@ -2522,7 +2543,7 @@ async function jumpToPercent(p) {
   if (!R.book) return;
   if (R.book.format === 'pdf') {
     R.pdfPage = clamp(Math.round(p * R.pdfDoc.numPages), 1, R.pdfDoc.numPages);
-    gotoPdfPage(R.pdfPage);
+    if (settings.flipMode !== 'scroll') setupPdfScroll(); else gotoPdfPage(R.pdfPage);
     updateChrome();
     saveProgress();
     return;
@@ -2535,7 +2556,7 @@ async function jumpToPercent(p) {
 async function jumpTo(chapterIdx, pageIdx = 0, highlightStart = null) {
   if (R.book.format === 'pdf') {
     R.pdfPage = clamp(chapterIdx + 1, 1, R.pdfDoc.numPages);
-    gotoPdfPage(R.pdfPage);
+    if (settings.flipMode !== 'scroll') setupPdfScroll(); else gotoPdfPage(R.pdfPage);
     updateChrome();
     saveProgress();
     return;
@@ -2690,7 +2711,8 @@ function bindGestures(el) {
 
   let wheelLock = 0;
   el.addEventListener('wheel', (e) => {
-    if (!R.book) return;
+    if (!R.book || e.ctrlKey) return;
+    hideSelToolbar();
     if (settings.flipMode === 'scroll' && R.book.format !== 'pdf') {
       const page = basePageEl;
       const now = Date.now();
@@ -3050,7 +3072,7 @@ async function addBookmark(quick = false) {
       toast('书签已删除');
     }
     updateChrome();
-    if (R.book.format !== 'pdf') renderBasePage();
+    if (R.book.format === 'pdf') setupPdfScroll(); else renderBasePage();
     return;
   }
   const note = quick ? '' : await promptDialog('书签备注', '', '可留空');
@@ -3066,7 +3088,7 @@ async function addBookmark(quick = false) {
   R.bookmarks.push(b);
   toast('书签已添加');
   updateChrome();
-  if (!isPdf) renderBasePage();
+  if (isPdf) setupPdfScroll(); else renderBasePage();
 }
 
 // ---------- 抽屉：目录 / 标记 ----------
@@ -3497,7 +3519,7 @@ async function setupPdfScroll() {
   const vp1 = first.getViewport({ scale: 1 });
   const estHeight = fitWidth * (vp1.height / vp1.width);
   first.cleanup();
-  for (let i = flip ? R.pdfPage : 1; i <= (flip ? Math.min(R.pdfPage + 1, R.pdfDoc.numPages) : R.pdfDoc.numPages); i++) {
+  for (let i = flip ? R.pdfPage : 1; i <= (flip ? Math.min(R.pdfPage + (settings.pdfDouble === false ? 0 : 1), R.pdfDoc.numPages) : R.pdfDoc.numPages); i++) {
     const holder = document.createElement('div');
     holder.className = 'pdf-page-holder';
     holder.dataset.page = i;
@@ -3538,8 +3560,14 @@ function bindPdfExtras(stage) {
   stage._extrasBound = true;
   const bar = document.createElement('div');
   bar.className = 'pdf-page-jump';
-  bar.innerHTML = `<input id="pdfPageInput" type="number" min="1" value="${R.pdfPage}" /> / <span id="pdfPageTotal">${R.pdfDoc.numPages}</span> 页`;
+  bar.innerHTML = `<input id="pdfPageInput" type="number" min="1" value="${R.pdfPage}" /> / <span id="pdfPageTotal">${R.pdfDoc.numPages}</span> 页 <button id="pdfDoubleBtn">${settings.pdfDouble === false ? '单页' : '双页'}</button>`;
   stage.parentElement.appendChild(bar);
+  bar.querySelector('#pdfDoubleBtn').onclick = async () => {
+    settings.pdfDouble = settings.pdfDouble === false;
+    await saveSettings();
+    bar.querySelector('#pdfDoubleBtn').textContent = settings.pdfDouble ? '双页' : '单页';
+    setupPdfScroll();
+  };
   bar.querySelector('input').onchange = (e) => {
     const n = clamp(parseInt(e.target.value, 10) || 1, 1, R.pdfDoc.numPages);
     R.pdfPage = n;
@@ -3606,7 +3634,7 @@ function gotoPdfPage(pageNum, instant = false) {
 }
 
 async function turnPdfPage(dir) {
-  const step = settings.flipMode !== 'scroll' ? 2 : 1;
+  const step = settings.flipMode !== 'scroll' && settings.pdfDouble !== false ? 2 : 1;
   const next = clamp(R.pdfPage + dir * step, 1, R.pdfDoc.numPages);
   if (next === R.pdfPage) { toast(dir > 0 ? '已经是最后一页了' : '已经是第一页了'); return; }
   setBarsHidden(true);
@@ -3690,6 +3718,26 @@ function openCloudPanel() {
 }
 
 // 阅读页：继续阅读 + 阅读统计（与书架、云端并列）
+
+function pcMainNav(active) {
+  if (!isPC()) return '';
+  return `<div class="pc-main-nav">
+    <button data-nav="shelf" class="${active === 'shelf' ? 'active' : ''}">书架</button>
+    <button data-nav="cloud" class="${active === 'cloud' ? 'active' : ''}">云端书库</button>
+    <button data-nav="reading" class="${active === 'reading' ? 'active' : ''}">阅读统计</button>
+    <button data-nav="sync">同步设置</button>
+  </div>`;
+}
+function bindPcMainNav() {
+  document.querySelectorAll('[data-nav]').forEach((b) => {
+    b.onclick = (e) => {
+      if (b.dataset.nav === 'shelf') { shelfTab = 'shelf'; renderShelf(); }
+      else if (b.dataset.nav === 'cloud') { shelfTab = 'cloud'; renderCloudPage(); }
+      else if (b.dataset.nav === 'reading') { shelfTab = 'reading'; renderReadingPage(); }
+      else handleSyncButton(e.currentTarget);
+    };
+  });
+}
 async function renderReadingPage() {
   closePanels();
   const allBooks = await DB.listBooks();
@@ -3703,7 +3751,7 @@ async function renderReadingPage() {
   const finished = allBooks.filter((b) => b.progress && b.progress.percent >= 0.999).length;
   const contPct = cont ? ((cont.progress && cont.progress.percent) || 0) : 0;
   app.innerHTML = `
-    <div class="shelf reading-page">
+    <div class="shelf reading-page">${pcMainNav('reading')}
       <div class="shelf-topbar"><span class="shelf-title">阅读</span></div>
       ${cont ? `
         <div class="continue-card" id="continueCard" data-id="${cont.id}">
@@ -3740,7 +3788,7 @@ async function renderReadingPage() {
       }).join('')}</div>` : ''}
     </div>
     ${bottomTabBarHtml('reading')}`;
-  bindBottomTabs();
+  bindBottomTabs(); bindPcMainNav();
   if (cont) document.getElementById('continueCard').onclick = (e) => openBookAnimated(cont.id, e.currentTarget.querySelector('.book-cover'));
   app.querySelectorAll('.reading-row').forEach((row) => {
     row.onclick = () => openBookAnimated(row.dataset.id, row.querySelector('.book-cover'));
@@ -3752,7 +3800,7 @@ async function renderCloudPage() {
   if (!requireSync()) { shelfTab = 'shelf'; return; }
   closePanels();
   app.innerHTML = `
-    <div class="shelf cloud-page">
+    <div class="shelf cloud-page">${pcMainNav('cloud')}
       <div class="shelf-head">
         <div>
           <h1>云端书库</h1>
@@ -3770,7 +3818,7 @@ async function renderCloudPage() {
       </div>
     </div>
     ${bottomTabBarHtml('cloud')}`;
-  bindBottomTabs();
+  bindBottomTabs(); bindPcMainNav();
   const listEl = document.getElementById('cloudList');
   const countEl = document.getElementById('cloudCount');
   let catalog = [];

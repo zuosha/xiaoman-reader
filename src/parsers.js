@@ -395,7 +395,7 @@ export async function parseEpub(file, onProgress) {
     paras = resolvedParas;
     const firstPlain = paras[0] ? paras[0].text.replace(/^\[\[H\]\]/, '') : '';
     const heading = isChapterTitleLine(firstPlain) ? firstPlain : '';
-    const chapterTitle = tocTitles[path] || heading || `第 ${chapters.length + 1} 章`;
+    const chapterTitle = tocTitles[path] || heading || ''; // 不编造章名，没有标题就留空
     // 正文第一段就是章节标题时去掉，避免标题出现两次（阅读器会单独渲染标题）；
     // 标题段上的锚点保留到下一段开头，书内链接仍能跳到本章
     if (paras.length > 1 && (paras[0].text === chapterTitle || paras[0].text === `[[H]]${chapterTitle}`)) {

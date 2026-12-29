@@ -183,7 +183,7 @@ if (!gotLock) {
       title: '保存图片', defaultPath: 'xiaoman-image.jpg',
       filters: [{ name: '图片', extensions: ['jpg', 'png'] }],
     });
-    if (canceled || !filePath) return { saved: false };
+    if (canceled || !filePath) return { saved: false, error: '已取消或对话框未打开' };
     const base64 = String(dataUrl).split(',')[1] || '';
     fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
     return { saved: true, path: filePath };

@@ -1,6 +1,6 @@
 import './style.css';
 import { DB, uid } from './db.js';
-import { parseTxt, parseEpub, isChapterTitleLine } from './parsers.js';
+import { parseTxt, parseEpub, parseMobi, isChapterTitleLine } from './parsers.js';
 import { synthesizeEdge } from './edge-tts.js';
 import {
   loadSyncConfig, getSyncConfig, getSyncState, isConfigured, saveSyncConfig,
@@ -236,14 +236,27 @@ async function renderShelf() {
         <button class="pc-side-item" id="pcReading">阅读统计</button>
         <button class="pc-side-item" id="pcSync">同步设置</button>
       </aside><div class="pc-main">` : ''}
-      <div class="shelf-topbar">
-        <span class="shelf-title">书架 <small>共 ${allBooks.length} 本</small></span>
+      <header class="shelf-hero-head">
+        <div class="shelf-head-text">
+          <div class="shelf-eyebrow">${new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })} · 共 ${allBooks.length} 本</div>
+          <h1 class="shelf-big-title">书架</h1>
+        </div>
         <span class="shelf-top-actions">
           ${shelfBatch.on
             ? '<button class="sync-pill" id="batchAll">全选</button><button class="btn import-btn" id="batchDone">完成</button>'
-            : '<button class="sync-pill" id="syncBtn" title="WebDAV 同步">⇅ 同步</button><button class="btn import-btn" id="importBtn">＋ 导入</button>'}
+            : `<button class="head-icon-btn" id="syncBtn" title="WebDAV 同步" aria-label="同步"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="head-icon-btn primary" id="importBtn" title="导入书籍" aria-label="导入"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>`}
         </span>
-      </div>
+      </header>
+      ${(() => { const hero = !shelfGroup && allBooks.find((b) => b.lastReadAt); if (!hero) return ''; const hp = Math.round(((hero.progress && hero.progress.percent) || 0) * 100); return `<section class="hero-card" id="heroCard" data-id="${hero.id}">
+        <div class="hero-cover">${coverHtml(hero)}</div>
+        <div class="hero-main">
+          <div class="hero-label">继续阅读</div>
+          <div class="hero-title">${esc(hero.title)}</div>
+          <div class="hero-meta">${esc(hero.author || '佚名')}${hero.chapterTitles && hero.progress ? ' · ' + esc(hero.chapterTitles[hero.progress.chapter] || '') : ''}</div>
+          <div class="hero-foot"><div class="progress-bar"><i style="width:${hp}%"></i></div><span>${hp}%</span></div>
+        </div>
+        <div class="hero-go"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+      </section>`; })()}
       ${syncStatusHtml()}
       <input class="shelf-search" id="shelfSearch" type="search" placeholder="输入书名或作者，筛选书籍" />
       <div class="shelf-section">
@@ -268,8 +281,8 @@ async function renderShelf() {
         ? `<div class="book-grid">${books.map((b) => bookCardHtml(b, counts[b.id])).join('')}</div>`
         : shelfGroup
           ? '<div class="empty">这个分组里还没有书</div>'
-          : '<div class="empty">书架还是空的<br/>点右上角「导入」，把 txt / epub / pdf 加进来吧</div>'}
-      <input type="file" id="fileInput" accept=".txt,.epub,.pdf" multiple hidden />
+          : '<div class="empty">书架还是空的<br/>点右上角「导入」，把 txt / epub / pdf / mobi / azw3 加进来吧</div>'}
+      <input type="file" id="fileInput" accept=".txt,.epub,.pdf,.mobi,.azw3,.azw" multiple hidden />
       ${shelfBatch.on ? `<div class="batch-bar">
         <span id="batchCount">已选 ${shelfBatch.selected.size} 本</span>
         <button data-batch="group">分组</button>
@@ -297,6 +310,8 @@ async function renderShelf() {
       card.style.display = !kw || card.dataset.search.includes(kw) ? '' : 'none';
     });
   };
+  const heroCard = document.getElementById('heroCard');
+  if (heroCard) heroCard.onclick = () => openBookAnimated(heroCard.dataset.id, heroCard.querySelector('.book-cover'));
   const importBtn = document.getElementById('importBtn');
   if (importBtn) importBtn.onclick = () => document.getElementById('fileInput').click();
   const syncBtn = document.getElementById('syncBtn');
@@ -574,15 +589,11 @@ function bookCardHtml(b, c = { bm: 0, hl: 0 }) {
         ${shelfBatch.on
           ? `<span class="batch-check">${shelfBatch.selected.has(b.id) ? '✓' : ''}</span>`
           : '<button class="book-menu-btn" title="更多" aria-label="更多操作">⋮</button>'}
+        <div class="cover-progress"><i style="width:${pct}%"></i></div>
       </div>
       <div class="book-meta">
         <div class="t">${esc(b.title)}</div>
-        <div class="m">${esc(b.author || '佚名')}</div>
-        <div class="progress-bar"><i style="width:${pct}%"></i></div>
-        <div class="book-tags">
-          <span class="${b.cloud ? 'cloud-tag' : 'local-tag'}">${b.cloud ? '☁ 已同步' : '本地'}</span>
-          <span>${pct}%</span>
-        </div>
+        <div class="m">${esc(b.author || '佚名')} · ${pct}%${b.cloud ? ' · 已同步' : ''}</div>
       </div>
     </div>`;
 }
@@ -803,8 +814,8 @@ async function importFiles(files, targetGroup = '') {
         await DB.putBook(book);
         okCount++;
         try { await doc.destroy(); } catch { /* 已导入成功，销毁失败不算导入失败 */ }
-      } else if (ext === 'txt' || ext === 'epub') {
-        const parsed = ext === 'txt' ? await parseTxt(file) : await parseEpub(file, (done, total) => progress.update({ current: doneCount + 0.7 * done / Math.max(1, total), total: files.length, title: file.name }));
+      } else if (['txt','epub','mobi','azw3','azw'].includes(ext)) {
+        const parsed = ext === 'txt' ? await parseTxt(file) : ext === 'epub' ? await parseEpub(file, (done, total) => progress.update({ current: doneCount + 0.7 * done / Math.max(1, total), total: files.length, title: file.name })) : await parseMobi(file, (done, total) => progress.update({ current: doneCount + 0.7 * done / Math.max(1, total), total: files.length, title: file.name }));
         const book = {
           id, title: parsed.title, author: parsed.author, format: parsed.format, cover: parsed.cover,
           totalChapters: parsed.chapters.length, chapterTitles: parsed.chapters.map((c) => c.title), chapterWordCounts: parsed.chapters.map((c) => c.text.length), wordCount: parsed.chapters.reduce((n, c) => n + c.text.length, 0), cloud: false, group: targetGroup || '', createdAt: Date.now(), updatedAt: Date.now(), contentUpdatedAt: Date.now(), lastReadAt: 0,
@@ -842,7 +853,7 @@ document.addEventListener('dragover', (e) => {
   if (!document.querySelector('.drop-overlay')) {
     const o = document.createElement('div');
     o.className = 'drop-overlay';
-    o.innerHTML = `<div class="drop-box">松开鼠标，导入书籍${shelfGroup && shelfGroup !== '__none__' ? `到分组「${esc(shelfGroup)}」` : ''}<br/><small>支持 txt / epub / pdf，可多选</small></div>`;
+    o.innerHTML = `<div class="drop-box">松开鼠标，导入书籍${shelfGroup && shelfGroup !== '__none__' ? `到分组「${esc(shelfGroup)}」` : ''}<br/><small>支持 txt / epub / pdf / mobi / azw3，可多选</small></div>`;
     document.body.appendChild(o);
   }
 });
@@ -3695,9 +3706,9 @@ function syncStatusHtml() {
 function bottomTabBarHtml(active) {
   return `
     <nav class="bottom-tabs">
-      <button class="${active === 'shelf' ? 'active' : ''}" data-tab="shelf"><span class="tab-icon">▦</span>书架</button>
-      <button class="${active === 'reading' ? 'active' : ''}" data-tab="reading"><span class="tab-icon">◷</span>阅读</button>
-      <button class="${active === 'cloud' ? 'active' : ''}" data-tab="cloud"><span class="tab-icon">☁</span>云端</button>
+      <button class="${active === 'shelf' ? 'active' : ''}" data-tab="shelf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>书架</button>
+      <button class="${active === 'reading' ? 'active' : ''}" data-tab="reading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>阅读</button>
+      <button class="${active === 'cloud' ? 'active' : ''}" data-tab="cloud"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 .42-8.98 6 6 0 0 0-11.7 1.62A4 4 0 0 0 7 19z"/></svg>云端</button>
     </nav>`;
 }
 

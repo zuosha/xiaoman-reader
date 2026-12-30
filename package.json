@@ -1,6 +1,6 @@
 {
   "name": "xiaoman-reader",
-  "version": "0.1.44",
+  "version": "0.1.45",
   "private": true,
   "type": "module",
   "description": "小满阅读器：支持 txt / epub / pdf 的本地电子书阅读器",
@@ -16,6 +16,7 @@
     "@capacitor/android": "7.6.11",
     "@capacitor/app": "7.1.2",
     "@capacitor/core": "7.6.11",
+    "@lingo-reader/mobi-parser": "0.4.7",
     "jszip": "3.10.2",
     "pdfjs-dist": "6.5.438",
     "xiaoman-webdav": "file:plugins/webdav"

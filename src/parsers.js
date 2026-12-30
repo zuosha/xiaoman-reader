@@ -516,3 +516,72 @@ export async function parseEpub(file, onProgress) {
   }
   return { title, author, format: 'epub', cover, chapters };
 }
+
+// MOBI / AZW3(KF8)：用 @lingo-reader/mobi-parser（foliate-js 移植）解析，
+// 章节 HTML 复用 epub 的段落提取；图片 blob 转 dataURL 存入章节。
+export async function parseMobi(file, onProgress) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  const { initMobiFile, initKf8File } = await import('@lingo-reader/mobi-parser');
+  let book;
+  try {
+    book = ext === 'azw3' ? await initKf8File(file) : await initMobiFile(file);
+  } catch (e) {
+    // .azw/.mobi 里也可能装 KF8，换一个解析器再试
+    book = ext === 'azw3' ? await initMobiFile(file) : await initKf8File(file);
+  }
+  try {
+    const meta = book.getMetadata() || {};
+    const title = meta.title || file.name.replace(/\.(mobi|azw3?|prc)$/i, '');
+    const author = Array.isArray(meta.author) ? meta.author.join(' ') : (meta.author || '');
+    let cover = null;
+    try {
+      const coverUrl = book.getCoverImage();
+      if (coverUrl) cover = await shrinkImageDataUrl(await blobToDataUrl(await (await fetch(coverUrl)).blob()));
+    } catch { /* 无封面不影响导入 */ }
+    // 目录标题按 spine id 对应；没有目录条目的章节不编造标题
+    const titleById = {};
+    const walkToc = (items) => (items || []).forEach((it) => {
+      try {
+        const r = book.resolveHref(it.href);
+        if (r && r.id && !(r.id in titleById)) titleById[r.id] = it.label;
+      } catch { /* ignore */ }
+      walkToc(it.children);
+    });
+    try { walkToc(book.getToc()); } catch { /* 无目录 */ }
+    const spine = book.getSpine() || [];
+    const chapters = [];
+    for (let i = 0; i < spine.length; i++) {
+      if (onProgress) onProgress(i, spine.length);
+      const part = book.loadChapter(spine[i].id);
+      const html = part && part.html ? part.html : (spine[i].text || '');
+      if (!html) continue;
+      const paras = htmlToParagraphs(html);
+      const images = [];
+      const lines = [];
+      for (const p of paras) {
+        if (p.imageSrc) {
+          const src = p.imageSrc;
+          if (/^(blob:|data:)/.test(src)) {
+            try {
+              const dataUrl = src.startsWith('data:') ? src
+                : await shrinkImageDataUrl(await blobToDataUrl(await (await fetch(src)).blob()));
+              const id = `img${images.length}`;
+              images.push({ id, data: dataUrl });
+              lines.push(`[[IMG:${id}]]`);
+              continue;
+            } catch { /* 图片取不到就跳过，不留坏标记 */ }
+          }
+          continue;
+        }
+        if (p.text) lines.push(p.text);
+      }
+      const text = lines.join('\n');
+      if (!text.trim()) continue;
+      chapters.push({ title: titleById[spine[i].id] || '', text, links: [], ...(images.length ? { images } : {}) });
+    }
+    if (!chapters.length) throw new Error('没解析出正文，可能是带 DRM 的 Kindle 书');
+    return { title, author, format: ext === 'azw3' ? 'azw3' : 'mobi', cover, chapters };
+  } finally {
+    try { book.destroy(); } catch { /* ignore */ }
+  }
+}

@@ -2,6 +2,7 @@ import './style.css';
 import { DB, uid } from './db.js';
 import { parseTxt, parseEpub, parseMobi, isChapterTitleLine } from './parsers.js';
 import { synthesizeEdge } from './edge-tts.js';
+import { eclipseToggleHtml, mountEclipseToggle } from './eclipse-toggle.js';
 import {
   loadSyncConfig, getSyncConfig, getSyncState, isConfigured, saveSyncConfig,
   testConnection, syncNow, scheduleSync, autoSyncOnOpen, noteDeletion, setSyncCallbacks,
@@ -97,7 +98,7 @@ async function loadCustomFont() {
 let settings = {
   fontSize: 18, lineHeight: 1.8, font: 'sans', theme: 'paper',
   flipMode: 'smooth', hlColor: 'yellow', hlStyle: 'highlight', brightness: 1, eyeCare: false, autoRead: 0, paraSpacing: 0.9, customBg: false, pinnedGroups: [], pcColumns: 'auto', pcBold: false, pcWidth: 1000, pcSelMenu: 'auto', pdfDouble: true,
-  ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0,
+  ttsVoice: 'zh-CN-XiaoxiaoNeural', ttsRate: 0, uiTheme: 'dark',
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -164,6 +165,19 @@ async function saveSettings() {
   settings.updatedAt = Date.now();
   await DB.putSettings(settings);
   scheduleSync();
+}
+// 界面深浅主题（0.1.47 日食开关）：深色=暖黑金铜（现有），浅色=纸感；阅读正文主题不覆盖
+function applyUiTheme() {
+  document.body.classList.toggle('light-ui', settings.uiTheme === 'light');
+}
+function bindEclipseToggle() {
+  const el = document.getElementById('eclipseToggle');
+  if (!el) return;
+  mountEclipseToggle(el, settings.uiTheme !== 'light', async (dark) => {
+    settings.uiTheme = dark ? 'dark' : 'light';
+    applyUiTheme();
+    await saveSettings();
+  });
 }
 
 // ---------------- 书架 ----------------
@@ -244,7 +258,7 @@ async function renderShelf() {
         <span class="shelf-top-actions">
           ${shelfBatch.on
             ? '<button class="sync-pill" id="batchAll">全选</button><button class="btn import-btn" id="batchDone">完成</button>'
-            : `<button class="head-icon-btn" id="syncBtn" title="WebDAV 同步" aria-label="同步"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="head-icon-btn primary" id="importBtn" title="导入书籍" aria-label="导入"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>`}
+            : `${eclipseToggleHtml(settings.uiTheme !== 'light')}<button class="head-icon-btn" id="syncBtn" title="WebDAV 同步" aria-label="同步"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="head-icon-btn primary" id="importBtn" title="导入书籍" aria-label="导入"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>`}
         </span>
       </header>
       ${(() => { const hero = !shelfGroup && allBooks.find((b) => b.lastReadAt); if (!hero) return ''; const hp = Math.round(((hero.progress && hero.progress.percent) || 0) * 100); return `<section class="hero-card" id="heroCard" data-id="${hero.id}">
@@ -316,6 +330,7 @@ async function renderShelf() {
   if (importBtn) importBtn.onclick = () => document.getElementById('fileInput').click();
   const syncBtn = document.getElementById('syncBtn');
   if (syncBtn) syncBtn.onclick = (e) => handleSyncButton(e.currentTarget);
+  bindEclipseToggle();
   const batchAll = document.getElementById('batchAll');
   if (batchAll) batchAll.onclick = () => handleBatchAction('all', books);
   const batchDone = document.getElementById('batchDone');
@@ -4046,6 +4061,7 @@ document.addEventListener('visibilitychange', () => {
 (async () => {
   const saved = await DB.getSettings();
   if (saved) settings = { ...settings, ...saved };
+  applyUiTheme();
   // v0.1.24：按用户要求默认平移+黑体，已装用户一次性切换（之后可自行改回）
   if (!(await DB.getKV('defaultsV24'))) {
     settings.flipMode = 'smooth';

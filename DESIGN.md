@@ -30,3 +30,6 @@
 
 ## v3（0.1.46，展示馆同款）
 暖黑 #101110 + 哑光金铜 #c9a86a 唯一强调色；光晕漂移+颗粒 overlay；毛玻璃 blur20 saturate170+高光边+内高光；弹簧 cubic-bezier(.34,1.45,.64,1)；hero 流光 sheen；书架/统计/云端/PC 深色，阅读正文保留用户主题。参考 ~/workspace/ui-showcase/www/index.html。
+
+## v4（0.1.47，日食昼夜开关）
+书架头部右侧日食开关（76×36，手机 68×32）：WebGL 着色器月面/日食光照 + 全屏粒子漩涡（切深色向外扩散、切亮回吸，中心在太阳）。深色=暖黑金铜（默认），浅色 body.light-ui=纸感；阅读正文主题不覆盖。settings.uiTheme 持久化。参照 Sergi Zal 原作创意、wans 分享版同架构重新实现（src/eclipse-toggle.js）。
